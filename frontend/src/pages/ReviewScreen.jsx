@@ -53,7 +53,7 @@ export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
       await updateReceiptItems(receipt.id, items, reviewed);
       const result=await confirmReceipt(receipt.id);
       if(result.warning) window.alert(result.warning);
-      else if(result.existingLedger) window.alert('기존 매입장부에 이미 기록된 거래입니다. 매입단가 관리와 사진 보관에만 반영했습니다.');
+      else if(result.existingLedger) window.alert('기존 매입장부에 이미 기록된 거래입니다. 매입단가 관리에만 반영했습니다.');
       onDone();
     } catch (err) {
       setError(err.message);
@@ -74,7 +74,7 @@ export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
         <div style={{marginBottom:12}}>
           {imageUrl && <details open><summary>원본 거래명세서 보기</summary><a href={imageUrl} target="_blank" rel="noreferrer"><img src={imageUrl} alt="원본 거래명세서" style={{width:'100%', marginTop:8}} /></a></details>}
           {imageError && <p style={{color:'var(--warn)'}}>원본 사진을 불러오지 못했습니다. 종이 원본을 확인해주세요.</p>}
-          <p style={{fontSize:13}}>기존 매입장부에 같은 거래일자와 매입처 상호가 있으면 매입단가 관리에만 반영합니다. 여러 날짜 또는 업체 중 일부만 일치하면 기록을 중지합니다. 거래일자와 이력번호는 원문 그대로 확인해주세요. 오래된 날짜와 판독이 어려운 항목은 강조됩니다.</p>
+          <p style={{fontSize:13}}>기존 매입장부에 같은 거래일자와 매입처 상호가 있으면 매입단가 관리에만 반영합니다. 원본 사진은 확인 후 보관하지 않습니다. 여러 날짜 또는 업체 중 일부만 일치하면 기록을 중지합니다. 거래일자와 이력번호는 원문 그대로 확인해주세요. 오래된 날짜와 판독이 어려운 항목은 강조됩니다.</p>
           <p style={{fontSize:13, color:mismatches?'var(--warn)':'var(--primary)'}}>품목 {items.length}건 · 단가/금액 확인 필요 {mismatches}건. 단가가 없거나 중량×단가와 금액이 맞지 않는 행은 단가 통계에서 제외됩니다.</p>
         </div>
       )}
