@@ -6,7 +6,7 @@ const PURCHASE_FIELDS = [
   { key: 'origin', label: '원산지' },
   { key: 'cut_name', label: '부위명칭' },
   { key: 'grade', label: '등급' },
-  { key: 'slaughterhouse', label: '도축장명' },
+  { key: 'slaughterhouse', label: '도축장명(선택)' },
   { key: 'trace_number', label: '이력번호' },
   { key: 'supplier', label: '매입처' },
   { key: 'raw_product_name', label: '원본 상품명' },
