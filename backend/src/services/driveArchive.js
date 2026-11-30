@@ -1,5 +1,6 @@
 const fs = require('fs');
-const path = require('path');
+const {imageFormat}=require('../utils/imageFormat');
+const {Readable}=require('node:stream');
 const { google } = require('googleapis');
 
 function driveClient() {
@@ -35,6 +36,7 @@ async function archivePurchase(client,receipt,items) {
   const existing=await getFile(drive,id);
   if(existing) {
     if(existing.appProperties?.jeilReceipt!==String(receipt.id)) throw new Error('원본 파일 식별자가 일치하지 않습니다.');
+    await client.query('UPDATE receipts SET pending_image=NULL WHERE id=$1',[receipt.id]);
     return id;
   }
   const date=items[0].trade_date, month=date.slice(0,7);
@@ -46,11 +48,12 @@ async function archivePurchase(client,receipt,items) {
   const year=await folder(drive,root,date.slice(0,4)+'년','year-'+date.slice(0,4));
   const target=await folder(drive,year,month.slice(5)+'월','month-'+month);
   const supplier=String(items[0].supplier||'매입처미확인').replace(/[\\/:*?"<>|]/g,'_').slice(0,80);
-  const ext=path.extname(receipt.image_url).toLowerCase();
-  const mime=({'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp'})[ext];
-  if(!mime) throw new Error('지원하지 않는 원본 사진 형식입니다.');
-  if(!fs.existsSync(receipt.image_url)) throw new Error('서버에 원본 사진이 없습니다. 원본을 다시 촬영해야 합니다.');
-  await drive.files.create({requestBody:{id,name:date+'_'+supplier+'_'+receipt.id+ext,parents:[target],appProperties:{jeilReceipt:String(receipt.id)}},media:{mimeType:mime,body:fs.createReadStream(receipt.image_url)},fields:'id'});
+  const bytes=receipt.pending_image || (fs.existsSync(receipt.image_url)?fs.readFileSync(receipt.image_url):null);
+  if(!bytes)throw new Error('서버에 원본 사진이 없습니다. 원본 사진 복구가 필요합니다.');
+  const format=imageFormat(bytes);
+  if(!format)throw new Error('지원하지 않는 원본 사진 형식입니다.');
+  await drive.files.create({requestBody:{id,name:date+'_'+supplier+'_'+receipt.id+format.ext,parents:[target],appProperties:{jeilReceipt:String(receipt.id)}},media:{mimeType:format.mime,body:Readable.from([bytes])},fields:'id'});
+  await client.query('UPDATE receipts SET pending_image=NULL WHERE id=$1',[receipt.id]);
   return id;
 }
 async function readArchivedImage(id) {
