@@ -26,6 +26,22 @@ async function syncPurchaseReport(receipt,items) {
   const maxRow=Math.max(...items.map(it=>Number(it.id)+1));
   if(!Number.isSafeInteger(maxRow)||maxRow<2||maxRow>400000) throw new Error('매입원장 행 번호 범위를 확인해주세요.');
   const grid=props.gridProperties;
+  // Refuse to overwrite a row moved by manual sorting or insertion.
+  const existing=await sheets.spreadsheets.values.get({spreadsheetId,range:"'매입원장'!A:A"});
+  const ids=existing.data.values||[];
+  const idLocations=new Map();
+  for(let i=1;i<ids.length;i++){
+    const id=String(ids[i]?.[0]??'').trim();
+    if(!id) continue;
+    if(idLocations.has(id)||Number(id)!==i) throw new Error('매입원장 행 위치가 바뀌었습니다. 원장 정렬/행 삽입 여부를 확인해주세요.');
+    idLocations.set(id,i);
+  }
+  for(const it of items) {
+    const rowIndex=Number(it.id);
+    if(!Number.isSafeInteger(rowIndex)||rowIndex<1) throw new Error('품목 식별자가 올바르지 않습니다.');
+    const occupant=String(ids[rowIndex]?.[0]??'').trim();
+    if(occupant&&occupant!==String(it.id)) throw new Error('기존 원장 행 덮어쓰기 위험으로 반영을 중지합니다.');
+  }
   if(maxRow>grid.rowCount) requests.push({appendDimension:{sheetId:props.sheetId,dimension:'ROWS',length:maxRow-grid.rowCount}});
   for(const it of items) {
     // Each DB item owns a fixed row (ID + 1). Retrying writes the same cells.
