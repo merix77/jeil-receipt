@@ -81,6 +81,34 @@ async function run(port){
     const read=async()=> (await sheets.spreadsheets.values.get({spreadsheetId:ledger,range:"'2026-11'!A1:I100",valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
     const before=await read();assert.equal(before.filter(r=>r[7]==='001234567890').length,1);
     await api('/receipts/'+id+'/confirm',{method:'POST'});assert.deepEqual(await read(),before);log('PASS duplicate confirmation prevented');
+    // Verify existing sale and yield paths with isolated test spreadsheets.
+    const saleSheet='1Tz8xj1Xp6Rnq3T_TKx7NvN3pEIHMTfmPycfhgjecYLg',yieldSheet='1LsLRtMhFrLuMtSp1lMwuamRTzM2Kg7ESJcdJf8sk_Hs';
+    assert.equal(process.env.SHEET_ID_SALES,saleSheet);
+    assert.equal(process.env.SHEET_ID_YIELD,yieldSheet);
+    const saleExisting=(await pool.query("SELECT r.id,r.sheet_synced FROM receipts r JOIN receipt_items i ON i.receipt_id=r.id WHERE r.doc_type='sale' AND i.supplier='제일판매테스트' LIMIT 1")).rows[0];
+    let sid=saleExisting?.id;
+    if(!sid){
+      const r=await pool.query("INSERT INTO receipts(doc_type,image_url) VALUES ('sale',$1) RETURNING id",['/tmp/staging-sale.png']);
+      sid=r.rows[0].id;
+      const i=(await pool.query("INSERT INTO receipt_items(receipt_id,trade_date,supplier,cut_name,weight_kg,note) VALUES($1,'2026-11-30','제일판매테스트','등갈비',2.5,'테스트') RETURNING *",[sid])).rows[0];
+      await api('/receipts/'+sid+'/items',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({items:[i]})});
+    }
+    await api('/receipts/'+sid+'/confirm',{method:'POST'});
+    const sales=(await sheets.spreadsheets.values.get({spreadsheetId:saleSheet,range:"'2026-11'!A1:E100",valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
+    assert.equal(sales.filter(r=>r[1]==='제일판매테스트'&&Number(r[3])===2.5).length,1);
+    await api('/receipts/'+sid+'/confirm',{method:'POST'});
+    assert.deepEqual((await sheets.spreadsheets.values.get({spreadsheetId:saleSheet,range:"'2026-11'!A1:E100",valueRenderOption:'UNFORMATTED_VALUE'})).data.values,sales);
+    log('PASS sale edit, confirm, sheet contents and sequential retry');
+    let y=(await pool.query("SELECT * FROM yield_measurements WHERE measured_date='2026-11-30' AND total_purchase_price=100000 AND total_revenue=150000 LIMIT 1")).rows[0];
+    if(!y){y=(await api('/yields',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({measured_date:'2026-11-30',price_per_kg:5000,total_weight_kg:20,total_purchase_price:100000,parts:[{part_name:'삼겹',weight_kg:10,unit_price:15000}]})})).data.measurement;}
+    assert.equal(Number(y.total_revenue),150000);assert.equal(Number(y.margin_amount),50000);assert.equal(Number(y.margin_rate),33.3);
+    const details=(await api('/yields/'+y.id)).data;assert.equal(details.parts.length,12);
+    await api('/yields/'+y.id+'/confirm',{method:'POST'});
+    const summary=(await sheets.spreadsheets.values.get({spreadsheetId:yieldSheet,range:"'요약'!A1:G100",valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
+    assert.equal(summary.filter(r=>Number(r[3])===100000&&Number(r[4])===150000&&Number(r[5])===50000&&Number(r[6])===33.3).length,1);
+    await api('/yields/'+y.id+'/confirm',{method:'POST'});
+    assert.deepEqual((await sheets.spreadsheets.values.get({spreadsheetId:yieldSheet,range:"'요약'!A1:G100",valueRenderOption:'UNFORMATTED_VALUE'})).data.values,summary);
+    log('PASS yield calculation, 12 parts, sheet summary and sequential retry');
     return;
   }
   fs.mkdirSync(path.resolve(process.env.UPLOAD_DIR||'./uploads'),{recursive:true});
