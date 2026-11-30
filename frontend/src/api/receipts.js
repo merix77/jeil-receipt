@@ -24,12 +24,12 @@ export async function createReceipt(imageFile, docType = 'purchase') {
   return (await request('/receipts', { method: 'POST', body: formData })).data;
 }
 
-export async function updateReceiptItems(receiptId, items) {
+export async function updateReceiptItems(receiptId, items, purchaseReviewed = false) {
   return (
     await request(`/receipts/${receiptId}/items`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items }),
+      body: JSON.stringify({ items, purchase_reviewed: purchaseReviewed }),
     })
   ).data;
 }
