@@ -1,6 +1,6 @@
 const pool = require('../config/db');
 const { extractReceiptItems } = require('../services/ocrService');
-const { appendRows, hasPurchaseMarker, preparePurchaseWrite } = require('../services/sheetsService');
+const { appendRows, hasPurchaseMarker, preparePurchaseWrite, reconcilePurchaseLedger } = require('../services/sheetsService');
 const { archivePurchase, readArchivedImage, reserveDriveFileId } = require('../services/driveArchive');
 const { syncPurchaseReport } = require('../services/purchaseReportService');
 const { parseDate, kstToday, purchaseFlags, parseMoney, priceStatus, normalizeMoney } = require('../utils/purchaseValidation');
@@ -253,28 +253,24 @@ async function updateReceiptItems(req, res) {
 // Same-day identical whole purchase receipts are flagged only after review.
 // Multiple rows sharing one trace number remain separate; compare row multiplicity.
 function purchaseFingerprint(items) {
-  return items.map(it=>JSON.stringify([
-    it.trade_date,String(it.supplier??'').trim(),String(it.cut_name??'').trim(),
-    String(it.trace_number??'').trim(),Number(it.weight_kg)
-  ])).sort().join('\n');
+  return items.map(require('../utils/ledgerReconcile').key).sort().join('\n');
 }
 async function duplicateConfirmedPurchase(client,id,items) {
   const dates=[...new Set(items.map(it=>it.trade_date))];
-  const suppliers=[...new Set(items.map(it=>it.supplier))];
   const {rows}=await client.query(
-    `SELECT ri.receipt_id,ri.trade_date,ri.supplier,ri.cut_name,ri.trace_number,ri.weight_kg
+    `SELECT ri.receipt_id,ri.trade_date,ri.supplier,ri.cut_name,ri.trace_number,ri.weight_kg,r.purchase_reviewed_at,r.report_synced_at
        FROM receipt_items ri JOIN receipts r ON r.id=ri.receipt_id
        WHERE r.doc_type='purchase' AND r.sheet_synced=TRUE AND NOT r.is_deleted AND NOT ri.is_deleted
          AND r.id<>$1 AND r.id IN (
-           SELECT receipt_id FROM receipt_items WHERE trade_date=ANY($2::date[]) AND supplier=ANY($3::text[])
-         )`,[id,dates,suppliers]);
+           SELECT receipt_id FROM receipt_items WHERE trade_date=ANY($2::date[]) 
+         )`,[id,dates]);
   const groups=new Map();
   for(const row of rows) {
     if(!groups.has(row.receipt_id)) groups.set(row.receipt_id,[]);
     groups.get(row.receipt_id).push(row);
   }
   const fingerprint=purchaseFingerprint(items);
-  return [...groups.values()].some(group=>purchaseFingerprint(group)===fingerprint);
+  return [...groups.values()].filter(group=>purchaseFingerprint(group)===fingerprint).map(group=>group[0]);
 }
 
 const reportingEnabled=()=>process.env.PURCHASE_REPORT_ENABLED==='1';
@@ -324,8 +320,20 @@ async function confirmPurchase(req,res) {
       if(receipt.ledger_write_started_at) {
         throw invalid('이전 장부 전송 결과가 불확실합니다. 중복 방지를 위해 기존 장부 확인이 필요합니다.','LEDGER_RECONCILE_REQUIRED',409);
       }
-      if(await duplicateConfirmedPurchase(client,id,items)) {
-        throw invalid('같은 날짜·거래처·품목·중량·이력번호의 동일 거래가 이미 기록되어 있습니다.','DUPLICATE_RECEIPT',409);
+      const duplicates=await duplicateConfirmedPurchase(client,id,items);
+      if(duplicates.some(d=>d.report_synced_at||d.purchase_reviewed_at)) {
+        throw invalid('동일 거래가 이미 매입단가 관리에 등록되었거나 반영 대기 중입니다. 기존 거래를 조회해주세요.','DUPLICATE_RECEIPT',409);
+      }
+      const reconciliation=await reconcilePurchaseLedger(items);
+      if(reconciliation.status==='ambiguous'||(duplicates.length&&reconciliation.status!=='existing')) {
+        throw invalid('기존 매입장부에 유사하거나 일부 일치하는 자료가 있습니다. 중복 방지를 위해 날짜·품목·중량·이력번호·매입처를 확인해주세요.','LEDGER_RECONCILE_REQUIRED',409);
+      }
+      if(reconciliation.status==='existing'){
+        if(!reportingEnabled()) throw invalid('매입단가 관리 연결 설정을 확인해주세요. 기존 장부에는 추가하지 않았습니다.','REPORT_DISABLED',503);
+        await client.query('UPDATE receipts SET sheet_synced=TRUE,sheet_synced_at=NOW(),sync_error=NULL WHERE id=$1',[id]);
+        await client.query('COMMIT'); transaction=false;
+        const warning=await completePurchaseReport(client,receipt,items);
+        return res.json({success:true,data:{receiptId:id,warning,existingLedger:true},message:'기존 매입장부에 이미 기록되어 매입단가 관리에만 반영했습니다.'});
       }
       // Commit the reserved ID before uploading. A timeout/retry must reuse the same ID.
       if(reportingEnabled()) {
