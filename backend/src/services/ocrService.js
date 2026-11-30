@@ -1,11 +1,12 @@
 const fs = require('fs');
 const { GoogleGenAI } = require('@google/genai');
+const { recognizeWithFallback } = require('../utils/ocrRetry');
 
 const genAI = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
-// 첫 모델의 무료 할당량이 소진되면 뒤 모델로 자동 대체 (할당량은 모델별로 잡힘).
+// 일시 오류를 재시도하고 한도 또는 장애가 지속되면 대체 모델을 사용한다.
 // GEMINI_MODEL로 우선 모델을 바꿀 수 있음.
-const MODELS = [process.env.GEMINI_MODEL || 'gemini-2.5-flash', 'gemini-flash-latest'];
+const MODELS = [process.env.GEMINI_MODEL || 'gemini-2.5-flash', process.env.GEMINI_FALLBACK_MODEL || 'gemini-flash-latest'];
 
 // 판매분은 세금계산서를 촬영해 영업자간 거래내역서(판매) 시트에 기록한다.
 // 우리(제일축산)가 공급자이므로 '판매처'는 공급받는자 상호.
@@ -102,39 +103,20 @@ async function extractReceiptItems(imagePath, docType = 'purchase') {
     config: { responseMimeType: 'application/json' },
   };
 
-  // 무료 티어 할당량은 모델별로 따로 잡히므로, 소진되면 다음 모델로 넘어간다.
-  let response;
-  for (const [i, model] of MODELS.entries()) {
-    try {
-      response = await genAI.models.generateContent({ model, ...request });
-      if (i > 0) console.warn(`OCR: ${MODELS[0]} 할당량 소진 → ${model} 사용`);
-      break;
-    } catch (err) {
-      const exhausted = String(err.message).includes('RESOURCE_EXHAUSTED');
-      if (!exhausted) {
-        console.error(err);
-        throw ocrError(502, 'OCR_FAILED', 'OCR 인식에 실패했습니다. 다시 시도해주세요.');
-      }
-      if (i === MODELS.length - 1) {
-        console.error('모든 모델의 무료 할당량 소진:', err.message);
-        throw ocrError(429, 'OCR_QUOTA_EXCEEDED', '오늘의 무료 OCR 사용량을 모두 사용했습니다. 한도는 한국시간 오후 4~5시경 초기화됩니다.');
-      }
-    }
-  }
-
-  let parsed;
   try {
-    parsed = JSON.parse(response.text);
-  } catch (err) {
-    parsed = null;
+    return await recognizeWithFallback({
+      models:MODELS,
+      generate:model=>genAI.models.generateContent({model,...request}),
+      log:info=>console.info('[OCR]',JSON.stringify(info))
+    });
+  } catch(err) {
+    if(err.kind==='quota')throw ocrError(429,'OCR_QUOTA_EXCEEDED','AI 인식 사용량 한도에 도달했습니다. 잠시 후 같은 사진으로 다시 시도해주세요.');
+    if(err.kind==='temporary')throw ocrError(503,'OCR_BUSY','AI 서버가 혼잡합니다. 자동 재시도와 대체 모델도 실패했습니다. 같은 사진으로 다시 시도해주세요.');
+    if(err.kind==='format')throw ocrError(502,'OCR_FORMAT','AI 응답을 해석하지 못했습니다. 같은 사진으로 다시 시도해주세요.');
+    if(err.kind==='model')throw ocrError(503,'OCR_MODEL_UNAVAILABLE','AI 모델이 일시적으로 사용할 수 없는 상태입니다.');
+    console.error('[OCR] provider request rejected; status='+String(err.providerStatus||'unknown'));
+    throw ocrError(502,'OCR_FAILED','AI 인식 요청이 실패했습니다. 서버 설정 또는 사진 형식을 확인해주세요.');
   }
-  // Gemini can legally return an object despite the array-only prompt —
-  // anything but an array must fail here, not crash downstream.
-  if (!Array.isArray(parsed) || parsed.some(item => !item || typeof item !== 'object' || Array.isArray(item))) {
-    console.error('OCR response is not a JSON array:', response.text);
-    throw ocrError(502, 'OCR_FAILED', 'OCR 응답 해석에 실패했습니다. 다시 시도해주세요.');
-  }
-  return parsed;
 }
 
 module.exports = { extractReceiptItems };

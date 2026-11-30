@@ -43,7 +43,7 @@ async function authorizedFetch(path,options={}) {
 async function request(path,options={}) {
   const res=await authorizedFetch(path,options);
   const body=await res.json();
-  if(!body.success) throw new Error(body.error||'Request failed');
+  if(!body.success){const err=new Error(body.error||'Request failed');err.code=body.code;throw err;}
   return body;
 }
 

@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const fs = require('node:fs/promises');
 const { extractReceiptItems } = require('../services/ocrService');
 const { appendRows, hasPurchaseMarker, preparePurchaseWrite, reconcilePurchaseLedger } = require('../services/sheetsService');
 const { archivePurchase, readArchivedImage, reserveDriveFileId } = require('../services/driveArchive');
@@ -93,10 +94,13 @@ async function createReceipt(req, res) {
   try {
     items = await extractReceiptItems(imageUrl, docType);
   } catch (err) {
+    // No database row exists: failed OCR uploads can be removed safely.
+    await fs.unlink(imageUrl).catch(()=>{});
     return res.status(err.status || 502).json({ success: false, error: err.message, code: err.code || 'OCR_FAILED' });
   }
 
   if (items.length === 0) {
+    await fs.unlink(imageUrl).catch(()=>{});
     return res.status(422).json({
       success: false,
       error: '사진에서 거래 항목을 찾지 못했습니다. 다시 촬영해주세요.',

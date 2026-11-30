@@ -26,6 +26,7 @@ export default function HomeScreen({ onExtracted, onOpenHistory, onOpenYield, on
   const [todayCount, setTodayCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [retryPhoto, setRetryPhoto] = useState(null);
   const [showCamera, setShowCamera] = useState(false);
   const [docType, setDocType] = useState('purchase');
   const [hygieneMsg, setHygieneMsg] = useState(null);
@@ -42,21 +43,27 @@ export default function HomeScreen({ onExtracted, onOpenHistory, onOpenYield, on
       .catch(console.error);
   }, []);
 
-  async function uploadFile(file, type) {
+  async function uploadFile(file, type, alreadyCompressed = false) {
     setLoading(true);
+    setDocType(type);
     setError(null);
+    setRetryPhoto(null);
+    let compressed;
     try {
-      const compressed = await compressReceiptImage(file);
+      compressed = alreadyCompressed ? file : await compressReceiptImage(file);
       const { receipt, items } = await createReceipt(compressed, type);
       onExtracted(receipt, items);
     } catch (err) {
       setError(err.message);
+      // Retry only explicit OCR failures: no receipt was inserted in these cases.
+      if(compressed && ['OCR_BUSY','OCR_QUOTA_EXCEEDED','OCR_FORMAT','OCR_MODEL_UNAVAILABLE','OCR_FAILED'].includes(err.code)) setRetryPhoto({file:compressed,type});
     } finally {
       setLoading(false);
     }
   }
 
   function openCamera(type) {
+    setRetryPhoto(null);
     setDocType(type);
     setError(null);
     setShowCamera(true);
@@ -69,6 +76,7 @@ export default function HomeScreen({ onExtracted, onOpenHistory, onOpenYield, on
 
   function handleFileChange(e) {
     const file = e.target.files[0];
+    e.target.value='';
     if (file) uploadFile(file, docType);
   }
 
@@ -189,6 +197,7 @@ export default function HomeScreen({ onExtracted, onOpenHistory, onOpenYield, on
           }}
         >
           업로드 실패: {error}
+          {retryPhoto && <button className="btn-accent" style={{display:'block',width:'100%',marginTop:10,padding:'10px'}} disabled={loading} onClick={()=>uploadFile(retryPhoto.file,retryPhoto.type,true)}>같은 사진 다시 인식</button>}
         </div>
       )}
 
