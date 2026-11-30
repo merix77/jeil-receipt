@@ -1,7 +1,7 @@
 const pool = require('../config/db');
 const { extractReceiptItems } = require('../services/ocrService');
 const { appendRows, hasPurchaseMarker, preparePurchaseWrite } = require('../services/sheetsService');
-const { archivePurchase, readArchivedImage } = require('../services/driveArchive');
+const { archivePurchase, readArchivedImage, reserveDriveFileId } = require('../services/driveArchive');
 const { syncPurchaseReport } = require('../services/purchaseReportService');
 const { parseDate, kstToday, purchaseFlags, parseMoney, priceStatus, normalizeMoney } = require('../utils/purchaseValidation');
 
@@ -107,6 +107,7 @@ async function createReceipt(req, res) {
   const normalized = items.map((item) => {
     const normalized = { ...item, ...normalizeTypedFields(item) };
     if (docType === 'purchase') {
+      if(!parseDate(String(item.trade_date??'').replace(/\?$/,'').trim())) normalized.tradeDate=null;
       normalized.uncertainFields = purchaseFlags(item, normalized);
       // Preserve the source, and warn on inferred cut names not visibly present in it.
       const compact = (v) => String(v ?? '').replace(/[\s?]/g, '');
@@ -190,6 +191,7 @@ async function updateReceiptItems(req, res) {
   const updated = [];
   try {
     await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock($1)',[407301]);
     const { rows: [receipt] } = await client.query(
       'SELECT * FROM receipts WHERE id = $1 AND is_deleted = FALSE FOR UPDATE', [id]
     );
@@ -325,9 +327,18 @@ async function confirmPurchase(req,res) {
       if(await duplicateConfirmedPurchase(client,id,items)) {
         throw invalid('같은 날짜·거래처·품목·중량·이력번호의 동일 거래가 이미 기록되어 있습니다.','DUPLICATE_RECEIPT',409);
       }
-      // Verify archive before writing to legal ledger, so no confirmed photo is lost.
+      // Commit the reserved ID before uploading. A timeout/retry must reuse the same ID.
       if(reportingEnabled()) {
-        try { receipt.drive_file_id=await archivePurchase(client,receipt,items); }
+        try { receipt.drive_file_id=await reserveDriveFileId(client,receipt); }
+        catch(err) {
+          console.error('Purchase archive reservation failed:',err.message);
+          throw invalid('구글 드라이브 인증 또는 저장 설정을 확인해주세요. 장부에는 아직 반영하지 않았습니다.','ARCHIVE_FAILED',502);
+        }
+      }
+      await client.query('COMMIT'); transaction=false;
+      // The session advisory lock still prevents concurrent purchase edits and writes.
+      if(reportingEnabled()) {
+        try { await archivePurchase(client,receipt,items); }
         catch(err) {
           console.error('Purchase archive failed:',err.message);
           throw invalid('구글 드라이브 원본 보관에 실패했습니다. 장부에는 아직 반영하지 않았습니다.','ARCHIVE_FAILED',502);
@@ -335,7 +346,6 @@ async function confirmPurchase(req,res) {
       }
       const write=await preparePurchaseWrite(id,items);
       await client.query('UPDATE receipts SET ledger_write_started_at=NOW() WHERE id=$1',[id]);
-      await client.query('COMMIT'); transaction=false;
       try {
         await write();
         await client.query('UPDATE receipts SET sheet_synced=TRUE,sheet_synced_at=NOW(),sync_error=NULL WHERE id=$1',[id]);
@@ -378,10 +388,6 @@ async function confirmReceipt(req, res) {
   );
   if (items.length === 0) {
     return res.status(422).json({ success: false, error: '기록할 항목이 없습니다', code: 'NO_ITEMS' });
-  }
-
-  if (receipt.doc_type === 'purchase' && (!receipt.purchase_reviewed_at || items.some(it => it.is_uncertain || !parseDate(it.trade_date)))) {
-    throw invalid('원본과 대조한 뒤 장부에 기록해주세요.', 'REVIEW_REQUIRED');
   }
 
   try {
