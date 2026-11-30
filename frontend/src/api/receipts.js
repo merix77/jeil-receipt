@@ -101,8 +101,3 @@ export async function getReceiptImageUrl(receiptId) {
   return URL.createObjectURL(await res.blob());
 }
 
-export async function restorePurchasePhoto(id,file){
-  const form=new FormData();
-  form.append('image',file,'receipt.jpg');
-  return (await request('/receipts/'+id+'/image/restore',{method:'POST',body:form})).data;
-}
