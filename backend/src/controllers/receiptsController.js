@@ -144,8 +144,8 @@ async function createReceipt(req, res) {
     await client.query('BEGIN');
 
     ({ rows: [receipt] } = await client.query(
-      'INSERT INTO receipts (doc_type, image_url, ocr_raw_json) VALUES ($1, $2, $3) RETURNING *',
-      [docType, imageUrl, JSON.stringify(items)]
+      'INSERT INTO receipts (doc_type, image_url, ocr_raw_json, pending_image) VALUES ($1, $2, $3, $4) RETURNING id,created_at,doc_type,image_url,sheet_synced',
+      [docType, imageUrl, JSON.stringify(items),docType==='purchase'?await fs.readFile(imageUrl):null]
     ));
 
     const params = [];
@@ -284,17 +284,51 @@ async function duplicateConfirmedPurchase(client,id,items) {
 
 const reportingEnabled=()=>process.env.PURCHASE_REPORT_ENABLED==='1';
 async function completePurchaseReport(client,receipt,items) {
-  if(!reportingEnabled()||receipt.report_synced_at) return null;
+  if(!reportingEnabled()||(receipt.report_synced_at&&!receipt.archive_error)) return null;
+  let driveId=null,archiveFailed=false;
+  try { driveId=await archivePurchase(client,receipt,items); }
+  catch(err) {archiveFailed=true;console.error('Purchase archive failed:',err.message);}
   try {
-    const driveId=await archivePurchase(client,receipt,items);
-    await syncPurchaseReport({...receipt,drive_file_id:driveId},items);
-    await client.query('UPDATE receipts SET report_synced_at=NOW(), archive_error=NULL WHERE id=$1',[receipt.id]);
-    return null;
+    // Report and photo have separate completion states. Never create a link to a reserved but absent file.
+    if(!receipt.report_synced_at||driveId) {
+      await syncPurchaseReport({...receipt,drive_file_id:driveId},items);
+      await client.query('UPDATE receipts SET report_synced_at=NOW() WHERE id=$1',[receipt.id]);
+    }
   } catch(err) {
     console.error('Purchase report sync failed:',err.message);
-    const message='장부 기록은 완료됐으나 원본 보관 또는 매입 보고서 반영에 실패했습니다. 거래 조회에서 재전송해주세요.';
+    const message='매입단가 관리 반영에 실패했습니다. 거래 조회에서 재전송해주세요.';
     await client.query('UPDATE receipts SET archive_error=$1 WHERE id=$2',[message,receipt.id]);
     return message;
+  }
+  const warning=archiveFailed?'매입단가 관리는 반영했으나 원본 사진을 보관하지 못했습니다. 거래 조회에서 사진 복구 또는 재전송해주세요.':null;
+  await client.query('UPDATE receipts SET archive_error=$1 WHERE id=$2',[warning,receipt.id]);
+  return warning;
+}
+
+// Recover only previously confirmed, reviewed purchase receipts.
+// This path NEVER appends to the legal purchase ledger.
+async function recoverConfirmedReports(){
+  if(!reportingEnabled())return;
+  const client=await pool.connect();
+  let locked=false;
+  try{
+    await client.query('SELECT pg_advisory_lock($1)',[407301]);locked=true;
+    const {rows}=await client.query("SELECT id FROM receipts WHERE doc_type='purchase' AND sheet_synced=TRUE AND NOT is_deleted AND purchase_reviewed_at IS NOT NULL AND report_synced_at IS NULL ORDER BY id LIMIT 100");
+    let synced=0,warnings=0,failed=0;
+    for(const {id} of rows){
+      try{
+        const receipt=(await client.query('SELECT * FROM receipts WHERE id=$1',[id])).rows[0];
+        const items=(await client.query('SELECT * FROM receipt_items WHERE receipt_id=$1 AND NOT is_deleted ORDER BY id',[id])).rows;
+        if(!items.length||items.some(it=>it.is_uncertain||!parseDate(it.trade_date))){failed++;continue;}
+        const warning=await completePurchaseReport(client,receipt,items);
+        const state=(await client.query('SELECT report_synced_at FROM receipts WHERE id=$1',[id])).rows[0];
+        if(state.report_synced_at)synced++;else failed++;
+        if(warning)warnings++;
+      }catch(err){failed++;console.error('[purchase-recovery] receipt failed:',err.message);}
+    }
+    console.info('[purchase-recovery]',JSON.stringify({selected:rows.length,synced,warnings,failed}));
+  }finally{
+    try{if(locked)await client.query('SELECT pg_advisory_unlock($1)',[407301]);}finally{client.release();}
   }
 }
 
@@ -344,23 +378,8 @@ async function confirmPurchase(req,res) {
         const warning=await completePurchaseReport(client,receipt,items);
         return res.json({success:true,data:{receiptId:id,warning,existingLedger:true},message:'기존 매입장부에 이미 기록되어 매입단가 관리에만 반영했습니다.'});
       }
-      // Commit the reserved ID before uploading. A timeout/retry must reuse the same ID.
-      if(reportingEnabled()) {
-        try { receipt.drive_file_id=await reserveDriveFileId(client,receipt); }
-        catch(err) {
-          console.error('Purchase archive reservation failed:',err.message);
-          throw invalid('구글 드라이브 인증 또는 저장 설정을 확인해주세요. 장부에는 아직 반영하지 않았습니다.','ARCHIVE_FAILED',502);
-        }
-      }
       await client.query('COMMIT'); transaction=false;
-      // The session advisory lock still prevents concurrent purchase edits and writes.
-      if(reportingEnabled()) {
-        try { await archivePurchase(client,receipt,items); }
-        catch(err) {
-          console.error('Purchase archive failed:',err.message);
-          throw invalid('구글 드라이브 원본 보관에 실패했습니다. 장부에는 아직 반영하지 않았습니다.','ARCHIVE_FAILED',502);
-        }
-      }
+      // The reviewed image is durable in pending_image. Legal/report writes do not depend on Drive availability.
       const write=await preparePurchaseWrite(id,items);
       await client.query('UPDATE receipts SET ledger_write_started_at=NOW() WHERE id=$1',[id]);
       try {
@@ -456,14 +475,14 @@ async function listReceipts(req, res) {
     params
   );
 
-  res.json({ success: true, data: rows.map(r=>({...r,report_pending:reportingEnabled() && r.doc_type==='purchase' && Boolean(r.purchase_reviewed_at) && !r.report_synced_at})), message: 'OK' });
+  res.json({ success: true, data: rows.map(r=>({...r,report_pending:reportingEnabled() && r.doc_type==='purchase' && Boolean(r.purchase_reviewed_at) && (!r.report_synced_at || Boolean(r.archive_error))})), message: 'OK' });
 }
 
 async function getReceiptImage(req, res) {
   const { id } = req.params;
 
   const { rows: [receipt] } = await pool.query(
-    'SELECT image_url, drive_file_id FROM receipts WHERE id = $1 AND is_deleted = FALSE',
+    'SELECT image_url, drive_file_id, pending_image FROM receipts WHERE id = $1 AND is_deleted = FALSE',
     [id]
   );
   if (!receipt) {
@@ -478,7 +497,11 @@ async function getReceiptImage(req, res) {
       return archived.data.pipe(res);
     } catch(err) { console.warn('Drive image unavailable:',err.message); }
   }
+  if(receipt.pending_image){
+    const format=require('../utils/imageFormat').imageFormat(receipt.pending_image);
+    if(format)return res.type(format.mime).send(receipt.pending_image);
+  }
   res.sendFile(receipt.image_url);
 }
 
-module.exports = { createReceipt, updateReceiptItems, confirmReceipt, listReceipts, getReceiptImage };
+module.exports = { createReceipt, updateReceiptItems, confirmReceipt, listReceipts, getReceiptImage, recoverConfirmedReports };
