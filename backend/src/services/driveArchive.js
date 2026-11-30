@@ -5,8 +5,8 @@ const { google } = require('googleapis');
 function driveClient() {
   const names=['GOOGLE_DRIVE_CLIENT_ID','GOOGLE_DRIVE_CLIENT_SECRET','GOOGLE_DRIVE_REFRESH_TOKEN'];
   if(names.some(n=>!process.env[n])) throw new Error('Google Drive OAuth 인증 설정이 필요합니다.');
-  const auth=new google.auth.OAuth2(process.env.GOOGLE_DRIVE_CLIENT_ID,process.env.GOOGLE_DRIVE_CLIENT_SECRET);
-  auth.setCredentials({refresh_token:process.env.GOOGLE_DRIVE_REFRESH_TOKEN});
+  const auth=new google.auth.OAuth2((process.env.GOOGLE_DRIVE_CLIENT_ID||'').trim(),(process.env.GOOGLE_DRIVE_CLIENT_SECRET||'').trim());
+  auth.setCredentials({refresh_token:(process.env.GOOGLE_DRIVE_REFRESH_TOKEN||'').trim()});
   return google.drive({version:'v3',auth});
 }
 const FOLDER='application/vnd.google-apps.folder';
