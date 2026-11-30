@@ -13,7 +13,7 @@ function summarize(items) {
   return items.length > 1 ? `${head} 외 ${items.length - 1}건` : head;
 }
 
-export default function HistoryScreen({ onBack }) {
+export default function HistoryScreen({ onBack, onReview }) {
   const [month, setMonth] = useState(() => monthStr(new Date()));
   const [receipts, setReceipts] = useState([]);
   const [openId, setOpenId] = useState(null);
@@ -183,12 +183,12 @@ export default function HistoryScreen({ onBack }) {
 
               {!r.sheet_synced && (
                 <button
-                  onClick={() => handleResend(r.id)}
+                  onClick={() => r.doc_type === 'purchase' && !r.purchase_reviewed_at ? onReview(r, r.items) : handleResend(r.id)}
                   disabled={resending}
                   className="btn-accent"
                   style={{ marginTop: 8, padding: '10px 20px', fontSize: 14 }}
                 >
-                  {resending ? '전송 중...' : '시트에 재전송'}
+                  {resending ? '전송 중...' : r.doc_type === 'purchase' && !r.purchase_reviewed_at ? '원본 확인 후 기록' : '시트에 재전송'}
                 </button>
               )}
 
