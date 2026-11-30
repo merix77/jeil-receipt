@@ -137,11 +137,14 @@ async function run(port){
     const it2={trade_date:'2026-10-20',meat_type:'돼지',weight_kg:3.5,origin:'국내산',cut_name:'등갈비',trace_number:'001234567891',supplier:'제일과거테스트',unit_price_kg:10000,line_amount:35000};
     const row2=['2026-10-20','돈육',3.5,'국산','등갈비','','','001234567891','제일과거테스트'];
     assert.equal(reconcile([it2],[row2]).status,'existing');
-    assert.equal(reconcile([it2,it2],[row2]).status,'ambiguous');
-    assert.equal(reconcile([{...it2,weight_kg:4}],[row2]).status,'ambiguous');
+    assert.equal(reconcile([it2,it2],[row2]).status,'existing');
+    assert.equal(reconcile([{...it2,weight_kg:4,cut_name:'다른품목',trace_number:'다른번호',origin:'다른원산지'}],[row2]).status,'existing');
     assert.equal(reconcile([it2],[]).status,'new');
     assert.equal(reconcile([it2],[row2,row2]).status,'existing');
-    log('PASS historical matcher unit checks');
+    assert.equal(reconcile([{...it2,supplier:'다른업체'}],[row2]).status,'new');
+    assert.equal(reconcile([{...it2,trade_date:'2026-10-21'}],[row2]).status,'new');
+    assert.equal(reconcile([it2,{...it2,trade_date:'2026-10-21'}],[row2]).status,'ambiguous');
+    log('PASS historical date and supplier matcher unit checks');
     const {appendRows}=require('../services/sheetsService');
     const month='2026-10';
     const readOld=async()=> (await sheets.spreadsheets.values.get({spreadsheetId:ledger,range:"'"+month+"'!A1:I100",valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
