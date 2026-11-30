@@ -1,25 +1,43 @@
 const BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 const API_KEY = import.meta.env.VITE_API_KEY;
 
-let ownerToken=localStorage.getItem('jeil-owner-token')||'';
+let ownerToken='';
+try { ownerToken=localStorage.getItem('jeil-owner-token')||''; } catch {}
 let cancelledAt=0;
+let unlockPending=null;
+async function unlock(){
+  if(unlockPending)return unlockPending;
+  if(Date.now()-cancelledAt<5000)return false;
+  unlockPending=(async()=>{
+    const pin=window.prompt('제일축산 접속키를 입력해주세요. 최초 한 번만 인증하면 됩니다.');
+    if(!pin?.trim()){cancelledAt=Date.now();return false;}
+    const res=await fetch(BASE_URL+'/auth/unlock',{
+      method:'POST',headers:{'x-api-key':API_KEY,'Content-Type':'application/json'},
+      body:JSON.stringify({pin:pin.trim()})
+    });
+    const body=await res.json().catch(()=>null);
+    if(!res.ok||!body?.data?.token){
+      cancelledAt=Date.now();
+      window.alert(body?.error||'접속키 인증에 실패했습니다.');
+      return false;
+    }
+    ownerToken=body.data.token;
+    try{localStorage.setItem('jeil-owner-token',ownerToken);}catch{}
+    return true;
+  })().finally(()=>{unlockPending=null;});
+  return unlockPending;
+}
 async function authorizedFetch(path,options={}) {
   const sentToken=ownerToken;
-  const send=()=>fetch(`${BASE_URL}${path}`,{
+  const send=()=>fetch(BASE_URL+path,{
     ...options,headers:{'x-api-key':API_KEY,...(ownerToken?{'x-owner-token':ownerToken}:{}),...options.headers}
   });
-  let res=await send();
-  if(res.status!==401) return res;
+  const res=await send();
+  if(res.status!==401)return res;
   const body=await res.clone().json().catch(()=>null);
-  if(body?.code!=='OWNER_AUTH_REQUIRED') return res;
-  if(ownerToken!==sentToken) return send();
-  if(Date.now()-cancelledAt<5000) return res;
-  const next=window.prompt('제일축산 소유자 접속 키를 입력해주세요. 이 기기에만 저장됩니다.');
-  if(!next?.trim()) { cancelledAt=Date.now(); return res; }
-  ownerToken=next.trim();
-  res=await send();
-  if(res.status!==401) localStorage.setItem('jeil-owner-token',ownerToken);
-  else { ownerToken='';localStorage.removeItem('jeil-owner-token'); }
+  if(body?.code!=='OWNER_AUTH_REQUIRED')return res;
+  if(ownerToken!==sentToken&&ownerToken)return send();
+  if(await unlock())return send();
   return res;
 }
 async function request(path,options={}) {
