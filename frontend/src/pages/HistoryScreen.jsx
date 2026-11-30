@@ -151,7 +151,7 @@ export default function HistoryScreen({ onBack, onReview }) {
               {imageUrl ? (
                 <img src={imageUrl} alt="원본 사진" style={{ maxWidth: '100%', borderRadius: 8, border: '1px solid var(--hairline)' }} />
               ) : imageError ? (
-                <p style={{ fontSize: 13, color: 'var(--warn)' }}>사진을 불러오지 못했습니다</p>
+                <p style={{ fontSize: 13, color: 'var(--warn)' }}>사진 미보관 또는 조회 불가</p>
               ) : (
                 <p style={{ fontSize: 13, color: 'var(--ink-muted)' }}>사진 불러오는 중...</p>
               )}
