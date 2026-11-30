@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import ReceiptItemRow from '../components/ReceiptItemRow.jsx';
-import { updateReceiptItems, confirmReceipt } from '../api/receipts.js';
+import { updateReceiptItems, confirmReceipt, getReceiptImageUrl } from '../api/receipts.js';
 import { fieldsFor, docTypeLabel } from '../fields.js';
 
 export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
@@ -8,7 +8,27 @@ export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
+  const purchase = receipt.doc_type === 'purchase';
+  const [reviewed, setReviewed] = useState(false);
+  const [imageUrl, setImageUrl] = useState(null);
+  const [imageError, setImageError] = useState(false);
+  useEffect(() => {
+    if (!purchase) return;
+    let active = true, url;
+    getReceiptImageUrl(receipt.id).then(v => {
+      url = v;
+      if (active) setImageUrl(v); else URL.revokeObjectURL(v);
+    }).catch(() => { if (active) setImageError(true); });
+    return () => { active = false; if (url) URL.revokeObjectURL(url); };
+  }, [receipt.id, purchase]);
+  const numeric = (v) => v == null || String(v).trim() === '' ? NaN : Number(String(v).replace(/,/g,''));
+  const mismatches = purchase ? items.filter(it => {
+    const w=numeric(it.weight_kg), u=numeric(it.unit_price_kg), a=numeric(it.line_amount);
+    return !(w>0 && u>0 && a>0 && Math.abs(Math.round(w*u)-a)<=1);
+  }).length : 0;
+
   function updateItem(index, updated) {
+    setReviewed(false);
     setItems((prev) => prev.map((it, i) => (i === index ? updated : it)));
   }
 
@@ -23,10 +43,14 @@ export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
       return;
     }
 
+    if (purchase && !reviewed) {
+      setError('원본 사진과 대조했다는 확인을 먼저 해주세요.');
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
-      await updateReceiptItems(receipt.id, items);
+      await updateReceiptItems(receipt.id, items, reviewed);
       await confirmReceipt(receipt.id);
       onDone();
     } catch (err) {
@@ -44,6 +68,14 @@ export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
           {docTypeLabel(receipt.doc_type)}
         </span>
       </h2>
+      {purchase && (
+        <div style={{marginBottom:12}}>
+          {imageUrl && <details open><summary>원본 거래명세서 보기</summary><a href={imageUrl} target="_blank" rel="noreferrer"><img src={imageUrl} alt="원본 거래명세서" style={{width:'100%', marginTop:8}} /></a></details>}
+          {imageError && <p style={{color:'var(--warn)'}}>원본 사진을 불러오지 못했습니다. 종이 원본을 확인해주세요.</p>}
+          <p style={{fontSize:13}}>거래일자와 이력번호는 원문 그대로 확인해주세요. 오래된 날짜와 판독이 어려운 항목은 강조됩니다.</p>
+          <p style={{fontSize:13, color:mismatches?'var(--warn)':'var(--primary)'}}>품목 {items.length}건 · 단가/금액 확인 필요 {mismatches}건. 단가가 없거나 중량×단가와 금액이 맞지 않는 행은 단가 통계에서 제외됩니다.</p>
+        </div>
+      )}
       {items.map((item, i) => (
         <ReceiptItemRow
           key={item.id}
@@ -53,6 +85,10 @@ export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
         />
       ))}
 
+      {purchase && <label style={{display:'flex',gap:8,alignItems:'flex-start',padding:'12px 0',fontSize:14}}>
+        <input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)} style={{width:22,height:22,flexShrink:0}}/>
+        <span>원본과 날짜·품목·이력번호·중량·단가·금액을 대조했습니다. 원본에 없는 값은 비워둡니다.</span>
+      </label>}
       {error && <p style={{ color: 'var(--warn)' }}>{error}</p>}
 
       <button
