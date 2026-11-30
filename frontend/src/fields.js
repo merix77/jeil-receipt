@@ -9,6 +9,11 @@ const PURCHASE_FIELDS = [
   { key: 'slaughterhouse', label: '도축장명' },
   { key: 'trace_number', label: '이력번호' },
   { key: 'supplier', label: '매입처' },
+  { key: 'raw_product_name', label: '원본 상품명' },
+  { key: 'brand', label: '브랜드' },
+  { key: 'storage_state', label: '보관 상태' },
+  { key: 'unit_price_kg', label: '단가(원/kg)' },
+  { key: 'line_amount', label: '금액(원)' },
 ];
 
 // 판매분은 시트 컬럼이 5개뿐 — 매입 컬럼에 대응해 저장됨
