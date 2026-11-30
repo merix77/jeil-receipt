@@ -13,7 +13,7 @@ function summarize(items) {
   return items.length > 1 ? `${head} 외 ${items.length - 1}건` : head;
 }
 
-export default function HistoryScreen({ onBack }) {
+export default function HistoryScreen({ onBack, onReview }) {
   const [month, setMonth] = useState(() => monthStr(new Date()));
   const [receipts, setReceipts] = useState([]);
   const [openId, setOpenId] = useState(null);
@@ -75,8 +75,8 @@ export default function HistoryScreen({ onBack }) {
     setResending(true);
     setMsg(null);
     try {
-      await confirmReceipt(receiptId);
-      setMsg('시트에 반영되었습니다');
+      const result=await confirmReceipt(receiptId);
+      setMsg(result.warning || '시트에 반영되었습니다');
       load();
     } catch (err) {
       setMsg(`재전송 실패: ${err.message}`);
@@ -140,7 +140,7 @@ export default function HistoryScreen({ onBack }) {
               <div style={{ fontSize: 13, color: 'var(--ink-muted)', marginTop: 2 }}>{summarize(r.items)}</div>
             </div>
             {r.sheet_synced ? (
-              <StampMark />
+              r.report_pending ? <span style={{fontSize:13,color:'var(--warn)'}}>장부 완료 · 보고서 미반영</span> : <StampMark />
             ) : (
               <span style={{ fontSize: 13, color: 'var(--warn)' }}>미반영</span>
             )}
@@ -181,14 +181,15 @@ export default function HistoryScreen({ onBack }) {
                 <p style={{ fontSize: 13, color: 'var(--warn)', marginTop: 8 }}>전송 오류: {r.sync_error}</p>
               )}
 
-              {!r.sheet_synced && (
+              {r.archive_error && <p style={{fontSize:13,color:'var(--warn)'}}>{r.archive_error}</p>}
+              {(!r.sheet_synced || r.report_pending) && (
                 <button
-                  onClick={() => handleResend(r.id)}
+                  onClick={() => r.doc_type === 'purchase' && !r.purchase_reviewed_at ? onReview(r, r.items) : handleResend(r.id)}
                   disabled={resending}
                   className="btn-accent"
                   style={{ marginTop: 8, padding: '10px 20px', fontSize: 14 }}
                 >
-                  {resending ? '전송 중...' : '시트에 재전송'}
+                  {resending ? '전송 중...' : r.sheet_synced ? '매입 보고서 재전송' : r.doc_type === 'purchase' && !r.purchase_reviewed_at ? '원본 확인 후 기록' : '시트에 재전송'}
                 </button>
               )}
 

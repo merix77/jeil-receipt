@@ -59,7 +59,7 @@ export default function App() {
     async function restorePendingReceipt() {
       const receipts = await listReceipts(monthStr(new Date()));
       const today = todayStr();
-      const pending = receipts.find((r) => !r.sheet_synced && localDateStr(r.created_at) === today);
+      const pending = receipts.find((r) => !r.sheet_synced && !r.ledger_write_started_at && localDateStr(r.created_at) === today);
       if (!pending) return;
       setActiveReceipt({ receipt: pending, items: pending.items });
       navigate({ screen: 'review' });
@@ -88,7 +88,7 @@ export default function App() {
           제일축산 PREMIUM
         </h1>
         <p style={{ margin: '4px 0 0', fontSize: 12, color: 'rgba(255,255,255,0.85)' }}>
-          거래명세 · 위생관리 장부
+          거래명세 · 위생관리 장부 · v1.1.0
         </p>
       </header>
 
@@ -108,7 +108,7 @@ export default function App() {
           onDone={goHomeUnwind}
         />
       )}
-      {view.screen === 'history' && <HistoryScreen onBack={goBack} />}
+      {view.screen === 'history' && <HistoryScreen onBack={goBack} onReview={goToReview} />}
       {view.screen === 'yield' && (
         <YieldScreen
           step={view.step}

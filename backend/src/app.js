@@ -37,4 +37,7 @@ app.use((err, req, res, next) => {
 const port = process.env.PORT || 3000;
 app.listen(port, () => {
   console.log(`Server listening on port ${port}`);
+  if (process.env.JEIL_ENV === 'staging' && process.env.STAGING_SMOKE_TEST === '1') {
+    require('./tests/stagingSmoke')(port).catch(err => console.error('[staging-smoke] FAIL:', err.message));
+  }
 });

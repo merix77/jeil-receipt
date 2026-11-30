@@ -3,3 +3,12 @@ backend/node_modules/
 backend/.env
 backend/uploads/*
 !backend/uploads/.gitkeep
+
+# Local credentials and Neon CLI environment files
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+**/node_modules/
