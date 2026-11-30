@@ -504,4 +504,26 @@ async function getReceiptImage(req, res) {
   res.sendFile(receipt.image_url);
 }
 
-module.exports = { createReceipt, updateReceiptItems, confirmReceipt, listReceipts, getReceiptImage, recoverConfirmedReports };
+// Restore only the photo of an existing confirmed purchase; do not re-run OCR or write legal rows.
+async function restorePurchasePhoto(req,res){
+  if(!req.file)throw invalid('원본 사진을 선택해주세요.','MISSING_IMAGE');
+  const client=await pool.connect();
+  let locked=false;
+  try{
+    const bytes=await fs.readFile(req.file.path);
+    if(!require('../utils/imageFormat').imageFormat(bytes))throw invalid('JPG, PNG 또는 WEBP 사진을 선택해주세요.','OCR_IMAGE_FORMAT',422);
+    await client.query('SELECT pg_advisory_lock($1)',[407301]);locked=true;
+    const receipt=(await client.query("SELECT * FROM receipts WHERE id=$1 AND doc_type='purchase' AND sheet_synced=TRUE AND NOT is_deleted AND purchase_reviewed_at IS NOT NULL AND archive_error IS NOT NULL",[req.params.id])).rows[0];
+    if(!receipt)throw invalid('사진 복구가 필요한 기존 거래만 사용할 수 있습니다.','NOT_FOUND',404);
+    const items=(await client.query('SELECT * FROM receipt_items WHERE receipt_id=$1 AND NOT is_deleted ORDER BY id',[receipt.id])).rows;
+    if(!items.length)throw invalid('거래 품목을 찾을 수 없습니다.','NOT_FOUND',404);
+    await client.query('UPDATE receipts SET pending_image=$1 WHERE id=$2',[bytes,receipt.id]);
+    const warning=await completePurchaseReport(client,{...receipt,pending_image:bytes},items);
+    res.json({success:true,data:{receiptId:receipt.id,warning},message:'원본 사진 복구 처리 완료'});
+  }finally{
+    await fs.unlink(req.file.path).catch(()=>{});
+    try{if(locked)await client.query('SELECT pg_advisory_unlock($1)',[407301]);}finally{client.release();}
+  }
+}
+
+module.exports = { createReceipt, updateReceiptItems, confirmReceipt, listReceipts, getReceiptImage, recoverConfirmedReports, restorePurchasePhoto };
