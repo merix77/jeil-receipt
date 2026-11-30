@@ -109,6 +109,49 @@ async function run(port){
     await api('/yields/'+y.id+'/confirm',{method:'POST'});
     assert.deepEqual((await sheets.spreadsheets.values.get({spreadsheetId:yieldSheet,range:"'요약'!A1:G100",valueRenderOption:'UNFORMATTED_VALUE'})).data.values,summary);
     log('PASS yield calculation, 12 parts, sheet summary and sequential retry');
+    const {reconcile}=require('../utils/ledgerReconcile');
+    const it2={trade_date:'2026-10-20',meat_type:'돼지',weight_kg:3.5,origin:'국내산',cut_name:'등갈비',trace_number:'001234567891',supplier:'제일과거테스트',unit_price_kg:10000,line_amount:35000};
+    const row2=['2026-10-20','돈육',3.5,'국산','등갈비','','','001234567891','제일과거테스트'];
+    assert.equal(reconcile([it2],[row2]).status,'existing');
+    assert.equal(reconcile([it2,it2],[row2]).status,'ambiguous');
+    assert.equal(reconcile([{...it2,weight_kg:4}],[row2]).status,'ambiguous');
+    assert.equal(reconcile([it2],[]).status,'new');
+    assert.equal(reconcile([it2],[row2,row2]).status,'existing');
+    log('PASS historical matcher unit checks');
+    const {appendRows}=require('../services/sheetsService');
+    const month='2026-10';
+    const readOld=async()=> (await sheets.spreadsheets.values.get({spreadsheetId:ledger,range:"'"+month+"'!A1:I100",valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
+    const meta=await sheets.spreadsheets.get({spreadsheetId:ledger,fields:'sheets.properties.title'});
+    if(!meta.data.sheets.some(s=>s.properties.title===month))await appendRows('purchase',[it2]);
+    const oldRows=await readOld();
+    assert.equal(oldRows.filter(r=>r[7]===it2.trace_number).length,1);
+    const old=(await pool.query("SELECT r.* FROM receipts r JOIN receipt_items i ON i.receipt_id=r.id WHERE i.supplier=$1 AND i.trace_number=$2 ORDER BY r.id LIMIT 1",[it2.supplier,it2.trace_number])).rows[0];
+    const oldImage=path.resolve(process.env.UPLOAD_DIR||'./uploads','staging-historical.png');
+    fs.mkdirSync(path.dirname(oldImage),{recursive:true});fs.writeFileSync(oldImage,fixture);
+    let oldId=old?.id;
+    if(!oldId){
+      oldId=(await pool.query("INSERT INTO receipts(doc_type,image_url) VALUES ('purchase',$1) RETURNING id",[oldImage])).rows[0].id;
+      const ri=(await pool.query("INSERT INTO receipt_items(receipt_id,trade_date,meat_type,weight_kg,origin,cut_name,trace_number,supplier,unit_price_kg,line_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",[oldId,it2.trade_date,it2.meat_type,it2.weight_kg,it2.origin,it2.cut_name,it2.trace_number,it2.supplier,it2.unit_price_kg,it2.line_amount])).rows[0];
+      await api('/receipts/'+oldId+'/items',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({items:[ri],purchase_reviewed:true})});
+    }else if(!old.sheet_synced){await pool.query('UPDATE receipts SET image_url=$1 WHERE id=$2',[oldImage,oldId]);}
+    const oldResult=await api('/receipts/'+oldId+'/confirm',{method:'POST'});
+    assert.ok(!oldResult.data.warning);
+    if(!old?.sheet_synced)assert.equal(oldResult.data.existingLedger,true);
+    assert.deepEqual(await readOld(),oldRows);
+    const oldDb=(await pool.query('SELECT * FROM receipts WHERE id=$1',[oldId])).rows[0];assert.ok(oldDb.report_synced_at&&oldDb.drive_file_id);
+    const oi=(await pool.query('SELECT id FROM receipt_items WHERE receipt_id=$1',[oldId])).rows[0];
+    const oldReport=(await sheets.spreadsheets.values.get({spreadsheetId:report,range:"'매입원장'!A"+(oi.id+1)+":T"+(oi.id+1),valueRenderOption:'UNFORMATTED_VALUE'})).data.values[0];
+    assert.equal(Number(oldReport[14]),35000);
+    await api('/receipts/'+oldId+'/confirm',{method:'POST'});assert.deepEqual(await readOld(),oldRows);
+    log('PASS historical ledger unchanged; report-only amount 35000 and retry');
+    let dup=(await pool.query("SELECT r.id FROM receipts r JOIN receipt_items i ON i.receipt_id=r.id WHERE i.supplier=$1 AND i.trace_number=$2 AND r.id<>$3 ORDER BY r.id LIMIT 1",[it2.supplier,it2.trace_number,oldId])).rows[0];
+    if(!dup){
+      dup=(await pool.query("INSERT INTO receipts(doc_type,image_url,purchase_reviewed_at) VALUES ('purchase',$1,NOW()) RETURNING id",[oldImage])).rows[0];
+      await pool.query("INSERT INTO receipt_items(receipt_id,trade_date,meat_type,weight_kg,origin,cut_name,trace_number,supplier,unit_price_kg,line_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",[dup.id,it2.trade_date,it2.meat_type,it2.weight_kg,it2.origin,it2.cut_name,it2.trace_number,it2.supplier,it2.unit_price_kg,it2.line_amount]);
+    }
+    await api('/receipts/'+dup.id+'/confirm',{method:'POST'},409);
+    assert.deepEqual(await readOld(),oldRows);log('PASS repeated historical scan blocked');
+
     return;
   }
   fs.mkdirSync(path.resolve(process.env.UPLOAD_DIR||'./uploads'),{recursive:true});

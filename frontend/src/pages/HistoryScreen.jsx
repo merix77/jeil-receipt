@@ -184,12 +184,12 @@ export default function HistoryScreen({ onBack, onReview }) {
               {r.archive_error && <p style={{fontSize:13,color:'var(--warn)'}}>{r.archive_error}</p>}
               {(!r.sheet_synced || r.report_pending) && (
                 <button
-                  onClick={() => r.doc_type === 'purchase' && !r.purchase_reviewed_at ? onReview(r, r.items) : handleResend(r.id)}
+                  onClick={() => r.doc_type === 'purchase' && !r.sheet_synced && !r.ledger_write_started_at ? onReview(r, r.items) : handleResend(r.id)}
                   disabled={resending}
                   className="btn-accent"
                   style={{ marginTop: 8, padding: '10px 20px', fontSize: 14 }}
                 >
-                  {resending ? '전송 중...' : r.sheet_synced ? '매입 보고서 재전송' : r.doc_type === 'purchase' && !r.purchase_reviewed_at ? '원본 확인 후 기록' : '시트에 재전송'}
+                  {resending ? '전송 중...' : r.sheet_synced ? '매입 보고서 재전송' : r.doc_type === 'purchase' && !r.ledger_write_started_at ? '원본 확인 후 기록' : '시트에 재전송'}
                 </button>
               )}
 

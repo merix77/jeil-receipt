@@ -204,4 +204,17 @@ async function preparePurchaseWrite(receiptId, items) {
   return ()=>sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests}});
 }
 
-module.exports = { appendRows, appendYield, hasPurchaseMarker, preparePurchaseWrite };
+// Read existing month tabs only. Never alter the original ledger on a match.
+async function reconcilePurchaseLedger(items) {
+  const spreadsheetId=process.env.SHEET_ID_PURCHASE;
+  const {reconcile}=require('../utils/ledgerReconcile');
+  const meta=await sheets.spreadsheets.get({spreadsheetId,fields:'sheets.properties.title'});
+  const tabs=new Set(meta.data.sheets.map(s=>s.properties.title));
+  const months=[...new Set(items.map(it=>it.trade_date.slice(0,7)))];
+  const ranges=months.filter(m=>tabs.has(m)).map(m=>"'"+m+"'!A:I");
+  if(!ranges.length)return reconcile(items,[]);
+  const read=await sheets.spreadsheets.values.batchGet({spreadsheetId,ranges,valueRenderOption:'FORMATTED_VALUE'});
+  return reconcile(items,(read.data.valueRanges||[]).flatMap(r=>r.values||[]));
+}
+
+module.exports = { appendRows, appendYield, hasPurchaseMarker, preparePurchaseWrite, reconcilePurchaseLedger };
