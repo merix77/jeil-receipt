@@ -29,12 +29,29 @@ async function run(port){
   if(previous.rowCount){log('SKIP existing synthetic receipt; inspect prior results');return;}
   fs.mkdirSync(path.resolve(process.env.UPLOAD_DIR||'./uploads'),{recursive:true});
   const form=new FormData();form.append('doc_type','purchase');form.append('image',new Blob([fixture],{type:'image/png'}),'staging-fixture.png');
-  const j=await api('/receipts',{method:'POST',body:form});
-  const {receipt,items}=j.data;log('PASS actual Gemini image OCR and DB insert; rows='+items.length);
+  log('Gemini key configured='+Boolean(process.env.GEMINI_API_KEY?.trim())+' expected format='+/^AIza[\w-]{30,}$/.test(process.env.GEMINI_API_KEY?.trim()||''));
+  let receipt,items,ocrPassed=false;
+  try {
+    const j=await api('/receipts',{method:'POST',body:form});
+    ({receipt,items}=j.data);
+    ocrPassed=true;
+    log('PASS actual Gemini image OCR and DB insert; rows='+items.length);
+  } catch(err) {
+    log('FAIL OCR independently: '+err.message+'; testing remaining services with synthetic DB fixture, not OCR');
+    const image=path.resolve(process.env.UPLOAD_DIR||'./uploads','staging-synthetic.png');
+    fs.writeFileSync(image,fixture);
+    const client=await pool.connect();
+    try{
+      await client.query('BEGIN');
+      receipt=(await client.query("INSERT INTO receipts (doc_type,image_url,ocr_raw_json) VALUES ('purchase',$1,'[]'::jsonb) RETURNING *",[image])).rows[0];
+      items=(await client.query("INSERT INTO receipt_items (receipt_id,trade_date,cut_name,meat_type,origin,weight_kg,unit_price_kg,line_amount,trace_number,supplier,slaughterhouse,raw_product_name,price_status,is_uncertain) VALUES ($1,'2026-11-30','등갈비','돼지','국내산',2.5,10000,25000,'001234567890','제일테스트','테스트도축장','국내산 돼지 등갈비','verified',TRUE) RETURNING *",[receipt.id])).rows;
+      await client.query('COMMIT');
+    }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+  }
   assert.equal(items.length,1,'fixture must produce one row');
   const it=items[0];
   const checks={date:it.trade_date==='2026-11-30',cut:it.cut_name==='등갈비',weight:Number(it.weight_kg)===2.5,unit:Number(it.unit_price_kg)===10000,amount:Number(it.line_amount)===25000,trace:it.trace_number==='001234567890',supplier:it.supplier==='제일테스트',slaughterhouse:it.slaughterhouse==='테스트도축장'};
-  log('OCR exact-match '+JSON.stringify(checks));
+  if(ocrPassed)log('OCR exact-match '+JSON.stringify(checks));
   await api('/receipts/'+receipt.id+'/confirm',{method:'POST'},400);
   log('PASS unreviewed receipt blocked');
   const reviewed={...it,trade_date:'2026-11-30',supplier:'제일테스트',cut_name:'등갈비',meat_type:'돼지',origin:'국내산',weight_kg:2.5,unit_price_kg:10000,line_amount:25000,trace_number:'001234567890',slaughterhouse:'테스트도축장',grade:'',brand:'',storage_state:'',note:'',raw_product_name:'국내산 돼지 등갈비'};
@@ -51,6 +68,6 @@ async function run(port){
   const before=await readLedger();assert.equal(before.filter(r=>r[7]==='001234567890').length,1);
   await api('/receipts/'+receipt.id+'/confirm',{method:'POST'});
   assert.deepEqual(await readLedger(),before);log('PASS repeated confirmation does not duplicate ledger');
-  log('COMPLETE synthetic end-to-end test; OCR exact-match reported separately');
+  log('COMPLETE purchase storage/report test; actual OCR '+(ocrPassed?'executed':'FAILED; manual fixture used'));
 }
 module.exports=run;
