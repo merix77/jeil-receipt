@@ -66,25 +66,6 @@ async function run(port){
       assert.equal(g.data.spreadsheetId,report);assert.equal(l.data.spreadsheetId,ledger);
       log('PASS Google Sheets authentication and both test spreadsheet reads');
     }catch(e){log('FAIL Google Sheets read '+(e.code||'unknown'));}
-    const names=['GOOGLE_DRIVE_CLIENT_ID','GOOGLE_DRIVE_CLIENT_SECRET','GOOGLE_DRIVE_REFRESH_TOKEN'];
-    const crypto=require('node:crypto');
-    for(const name of names){
-      const v=process.env[name]||'';
-      log('Credential diagnostic '+name+' present='+Boolean(v)+' length='+v.length+' whitespace='+(/\s/.test(v))+' quotes='+(/^["']|["']$/.test(v))+' edgeWhitespace='+(v!==v.trim()));
-    }
-    try {
-      const body=new URLSearchParams({client_id:(process.env.GOOGLE_DRIVE_CLIENT_ID||'').trim(),client_secret:(process.env.GOOGLE_DRIVE_CLIENT_SECRET||'').trim(),refresh_token:(process.env.GOOGLE_DRIVE_REFRESH_TOKEN||'').trim(),grant_type:'refresh_token'});
-      const response=await fetch('https://oauth2.googleapis.com/token',{method:'POST',body,signal:AbortSignal.timeout(20000)});
-      const data=await response.json();
-      log('Direct token exchange status='+response.status+' result='+(data.access_token?'SUCCESS':String(data.error||'UNKNOWN').replace(/[^a-zA-Z_]/g,'')));
-    }catch(e){log('Direct token exchange transport error');}
-    try{
-      const {google}=require('googleapis');
-      const auth=new google.auth.OAuth2((process.env.GOOGLE_DRIVE_CLIENT_ID||'').trim(),(process.env.GOOGLE_DRIVE_CLIENT_SECRET||'').trim());
-      auth.setCredentials({refresh_token:(process.env.GOOGLE_DRIVE_REFRESH_TOKEN||'').trim()});
-      const token=await auth.getAccessToken();assert.ok(token.token);
-      log('PASS Google Drive OAuth refresh');
-    }catch(e){log('FAIL Google Drive OAuth '+(e.response?.data?.error||e.code||'unknown'));return;}
     const id=previous.rows[0].id;
     const rec=(await pool.query('SELECT * FROM receipts WHERE id=$1',[id])).rows[0];
     if(!rec.sheet_synced){
@@ -96,9 +77,8 @@ async function run(port){
     const result=await api('/receipts/'+id+'/confirm',{method:'POST'});
     assert.ok(!result.data.warning,'report sync warning');
     const db=(await pool.query('SELECT * FROM receipts WHERE id=$1',[id])).rows[0];
-    assert.ok(db.sheet_synced&&db.report_synced_at&&db.drive_file_id);
-    log('PASS DB confirmed and Drive/report timestamps');
-    const remote=await readArchivedImage(db.drive_file_id);const chunks=[];for await(const c of remote.data)chunks.push(c);assert.ok(Buffer.concat(chunks).equals(fixture));log('PASS Drive file bytes match');
+    assert.ok(db.sheet_synced&&db.report_synced_at);
+    log('PASS DB confirmed and report timestamp');
     const it=(await pool.query('SELECT id FROM receipt_items WHERE receipt_id=$1',[id])).rows[0];
     const row=(await sheets.spreadsheets.values.get({spreadsheetId:report,range:"'매입원장'!A"+(Number(it.id)+1)+":T"+(Number(it.id)+1),valueRenderOption:'UNFORMATTED_VALUE'})).data.values[0];
     assert.equal(Number(row[12]),2.5);assert.equal(Number(row[13]),10000);assert.equal(Number(row[14]),25000);assert.equal(row[15],'검증완료');log('PASS report amount 25000');
@@ -165,7 +145,7 @@ async function run(port){
     assert.ok(!oldResult.data.warning);
     if(!old?.sheet_synced)assert.equal(oldResult.data.existingLedger,true);
     assert.deepEqual(await readOld(),oldRows);
-    const oldDb=(await pool.query('SELECT * FROM receipts WHERE id=$1',[oldId])).rows[0];assert.ok(oldDb.report_synced_at&&oldDb.drive_file_id);
+    const oldDb=(await pool.query('SELECT * FROM receipts WHERE id=$1',[oldId])).rows[0];assert.ok(oldDb.report_synced_at);
     const oi=(await pool.query('SELECT id FROM receipt_items WHERE receipt_id=$1',[oldId])).rows[0];
     const oldReport=(await sheets.spreadsheets.values.get({spreadsheetId:report,range:"'매입원장'!A"+(oi.id+1)+":T"+(oi.id+1),valueRenderOption:'UNFORMATTED_VALUE'})).data.values[0];
     assert.equal(Number(oldReport[14]),35000);
@@ -214,14 +194,13 @@ async function run(port){
   const result=await api('/receipts/'+receipt.id+'/confirm',{method:'POST'});
   assert.ok(!result.data.warning,'report sync warning');
   const db=(await pool.query('SELECT * FROM receipts WHERE id=$1',[receipt.id])).rows[0];
-  assert.ok(db.sheet_synced&&db.report_synced_at&&db.drive_file_id);log('PASS DB confirmed, archive and report timestamps');
-  const remote=await readArchivedImage(db.drive_file_id);const chunks=[];for await(const c of remote.data)chunks.push(c);assert.ok(Buffer.concat(chunks).equals(fixture));log('PASS Drive download equals uploaded bytes');
+  assert.ok(db.sheet_synced&&db.report_synced_at);assert.ok(!db.drive_file_id);log('PASS DB confirmed and report timestamp without photo archive');
   const row=await sheets.spreadsheets.values.get({spreadsheetId:report,range:"'매입원장'!A"+(Number(it.id)+1)+":T"+(Number(it.id)+1),valueRenderOption:'UNFORMATTED_VALUE'});
   const a=row.data.values[0];assert.equal(Number(a[12]),2.5);assert.equal(Number(a[13]),10000);assert.equal(Number(a[14]),25000);assert.equal(a[15],'검증완료');log('PASS report row 2.5kg x 10000 = 25000');
   const readLedger=async()=> (await sheets.spreadsheets.values.get({spreadsheetId:ledger,range:"'2026-11'!A1:I100",valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
   const before=await readLedger();assert.equal(before.filter(r=>r[7]==='001234567890').length,1);
   await api('/receipts/'+receipt.id+'/confirm',{method:'POST'});
   assert.deepEqual(await readLedger(),before);log('PASS repeated confirmation does not duplicate ledger');
-  log('COMPLETE purchase storage/report test; actual OCR '+(ocrPassed?'executed':'FAILED; manual fixture used'));
+  log('COMPLETE purchase report test; actual OCR '+(ocrPassed?'executed':'FAILED; manual fixture used'));
 }
 module.exports=run;

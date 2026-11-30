@@ -2,7 +2,7 @@ const pool = require('../config/db');
 const fs = require('node:fs/promises');
 const { extractReceiptItems } = require('../services/ocrService');
 const { appendRows, hasPurchaseMarker, preparePurchaseWrite, reconcilePurchaseLedger } = require('../services/sheetsService');
-const { archivePurchase, readArchivedImage, reserveDriveFileId } = require('../services/driveArchive');
+const { readArchivedImage } = require('../services/driveArchive');
 const { syncPurchaseReport } = require('../services/purchaseReportService');
 const { parseDate, kstToday, purchaseFlags, parseMoney, priceStatus, normalizeMoney } = require('../utils/purchaseValidation');
 
@@ -144,7 +144,7 @@ async function createReceipt(req, res) {
     await client.query('BEGIN');
 
     ({ rows: [receipt] } = await client.query(
-      'INSERT INTO receipts (doc_type, image_url, ocr_raw_json) VALUES ($1, $2, $3) RETURNING *',
+      'INSERT INTO receipts (doc_type, image_url, ocr_raw_json) VALUES ($1, $2, $3) RETURNING id,created_at,doc_type,image_url,sheet_synced',
       [docType, imageUrl, JSON.stringify(items)]
     ));
 
@@ -284,17 +284,45 @@ async function duplicateConfirmedPurchase(client,id,items) {
 
 const reportingEnabled=()=>process.env.PURCHASE_REPORT_ENABLED==='1';
 async function completePurchaseReport(client,receipt,items) {
-  if(!reportingEnabled()||receipt.report_synced_at) return null;
+  // No permanent photo storage for new purchases. Keep only the extracted values.
+  // Existing historic Drive files are not deleted or modified.
+  if(!reportingEnabled()||receipt.report_synced_at)return null;
   try {
-    const driveId=await archivePurchase(client,receipt,items);
-    await syncPurchaseReport({...receipt,drive_file_id:driveId},items);
-    await client.query('UPDATE receipts SET report_synced_at=NOW(), archive_error=NULL WHERE id=$1',[receipt.id]);
+    await syncPurchaseReport({...receipt,drive_file_id:null},items);
+    await client.query('UPDATE receipts SET report_synced_at=NOW(),archive_error=NULL WHERE id=$1',[receipt.id]);
     return null;
   } catch(err) {
     console.error('Purchase report sync failed:',err.message);
-    const message='장부 기록은 완료됐으나 원본 보관 또는 매입 보고서 반영에 실패했습니다. 거래 조회에서 재전송해주세요.';
+    const message='매입단가 관리 반영에 실패했습니다. 거래 조회에서 재전송해주세요.';
     await client.query('UPDATE receipts SET archive_error=$1 WHERE id=$2',[message,receipt.id]);
     return message;
+  }
+}
+
+// Recover only previously confirmed, reviewed purchase receipts.
+// This path NEVER appends to the legal purchase ledger.
+async function recoverConfirmedReports(){
+  if(!reportingEnabled())return;
+  const client=await pool.connect();
+  let locked=false;
+  try{
+    await client.query('SELECT pg_advisory_lock($1)',[407301]);locked=true;
+    const {rows}=await client.query("SELECT id FROM receipts WHERE doc_type='purchase' AND sheet_synced=TRUE AND NOT is_deleted AND purchase_reviewed_at IS NOT NULL AND report_synced_at IS NULL ORDER BY id LIMIT 100");
+    let synced=0,warnings=0,failed=0;
+    for(const {id} of rows){
+      try{
+        const receipt=(await client.query('SELECT * FROM receipts WHERE id=$1',[id])).rows[0];
+        const items=(await client.query('SELECT * FROM receipt_items WHERE receipt_id=$1 AND NOT is_deleted ORDER BY id',[id])).rows;
+        if(!items.length||items.some(it=>it.is_uncertain||!parseDate(it.trade_date))){failed++;continue;}
+        const warning=await completePurchaseReport(client,receipt,items);
+        const state=(await client.query('SELECT report_synced_at FROM receipts WHERE id=$1',[id])).rows[0];
+        if(state.report_synced_at)synced++;else failed++;
+        if(warning)warnings++;
+      }catch(err){failed++;console.error('[purchase-recovery] receipt failed:',err.message);}
+    }
+    console.info('[purchase-recovery]',JSON.stringify({selected:rows.length,synced,warnings,failed}));
+  }finally{
+    try{if(locked)await client.query('SELECT pg_advisory_unlock($1)',[407301]);}finally{client.release();}
   }
 }
 
@@ -342,25 +370,11 @@ async function confirmPurchase(req,res) {
         await client.query('UPDATE receipts SET sheet_synced=TRUE,sheet_synced_at=NOW(),sync_error=NULL WHERE id=$1',[id]);
         await client.query('COMMIT'); transaction=false;
         const warning=await completePurchaseReport(client,receipt,items);
+        await fs.unlink(receipt.image_url).catch(()=>{});
         return res.json({success:true,data:{receiptId:id,warning,existingLedger:true},message:'기존 매입장부에 이미 기록되어 매입단가 관리에만 반영했습니다.'});
       }
-      // Commit the reserved ID before uploading. A timeout/retry must reuse the same ID.
-      if(reportingEnabled()) {
-        try { receipt.drive_file_id=await reserveDriveFileId(client,receipt); }
-        catch(err) {
-          console.error('Purchase archive reservation failed:',err.message);
-          throw invalid('구글 드라이브 인증 또는 저장 설정을 확인해주세요. 장부에는 아직 반영하지 않았습니다.','ARCHIVE_FAILED',502);
-        }
-      }
       await client.query('COMMIT'); transaction=false;
-      // The session advisory lock still prevents concurrent purchase edits and writes.
-      if(reportingEnabled()) {
-        try { await archivePurchase(client,receipt,items); }
-        catch(err) {
-          console.error('Purchase archive failed:',err.message);
-          throw invalid('구글 드라이브 원본 보관에 실패했습니다. 장부에는 아직 반영하지 않았습니다.','ARCHIVE_FAILED',502);
-        }
-      }
+      // Legal and report writes do not depend on Drive or permanent photo storage.
       const write=await preparePurchaseWrite(id,items);
       await client.query('UPDATE receipts SET ledger_write_started_at=NOW() WHERE id=$1',[id]);
       try {
@@ -373,6 +387,7 @@ async function confirmPurchase(req,res) {
       }
     }
     const warning=await completePurchaseReport(client,receipt,items);
+    await fs.unlink(receipt.image_url).catch(()=>{});
     res.json({success:true,data:{receiptId:id,warning},message:'장부 기록 완료'});
   } catch(err) {
     if(transaction) await client.query('ROLLBACK');
@@ -481,4 +496,4 @@ async function getReceiptImage(req, res) {
   res.sendFile(receipt.image_url);
 }
 
-module.exports = { createReceipt, updateReceiptItems, confirmReceipt, listReceipts, getReceiptImage };
+module.exports = { createReceipt, updateReceiptItems, confirmReceipt, listReceipts, getReceiptImage, recoverConfirmedReports };

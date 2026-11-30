@@ -8,14 +8,14 @@ const trim=v=>String(v??'').trim();
 const normOrigin=v=>['국산','국내산','한국','대한민국'].includes(trim(v))?'국내산':trim(v);
 function reportRow(receipt,it) {
   const key=[it.meat_type,it.cut_name,normOrigin(it.origin),it.grade,it.storage_state,it.brand].map(v=>trim(v)||'미확인').join(' / ');
-  return [Number(it.id),Number(receipt.id),it.trade_date,it.trade_date.slice(0,7),it.supplier,it.raw_product_name,it.cut_name,it.meat_type,normOrigin(it.origin),it.grade,it.storage_state,it.brand,cellNumber(it.weight_kg),cellNumber(it.unit_price_kg),cellNumber(it.line_amount),priceLabels[it.price_status]||'미입력',fileLink(receipt.drive_file_id),it.trace_number,it.slaughterhouse,key];
+  return [Number(it.id),Number(receipt.id),it.trade_date,it.trade_date.slice(0,7),it.supplier,it.raw_product_name,it.cut_name,it.meat_type,normOrigin(it.origin),it.grade,it.storage_state,it.brand,cellNumber(it.weight_kg),cellNumber(it.unit_price_kg),cellNumber(it.line_amount),priceLabels[it.price_status]||'미입력',receipt.drive_file_id?fileLink(receipt.drive_file_id):'',it.trace_number,it.slaughterhouse,key];
 }
 function toCell(v) {
   return {userEnteredValue:typeof v==='number'&&Number.isFinite(v)?{numberValue:v}:{stringValue:String(v??'')}};
 }
 async function syncPurchaseReport(receipt,items) {
   const spreadsheetId=process.env.SHEET_ID_PURCHASE_REPORT;
-  if(!spreadsheetId||!receipt.drive_file_id) throw new Error('매입 보고서 또는 원본 사진 연결 설정이 필요합니다.');
+  if(!spreadsheetId) throw new Error('매입 보고서 연결 설정이 필요합니다.');
   if(spreadsheetId===process.env.SHEET_ID_PURCHASE||spreadsheetId===process.env.SHEET_ID_SALES) throw new Error('기존 법정 장부에는 매입 분석 원장을 기록할 수 없습니다.');
   const meta=await sheets.spreadsheets.get({spreadsheetId,fields:'sheets.properties'});
   const props=meta.data.sheets.find(s=>s.properties.title===TAB)?.properties;

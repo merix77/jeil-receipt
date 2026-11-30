@@ -49,7 +49,8 @@ async function request(path,options={}) {
 
 export async function createReceipt(imageFile, docType = 'purchase') {
   const formData = new FormData();
-  formData.append('image', imageFile);
+  const ext=({'image/jpeg':'jpg','image/png':'png','image/webp':'webp'})[imageFile.type]||'jpg';
+  formData.append('image', imageFile, 'receipt.'+ext);
   formData.append('doc_type', docType);
   return (await request('/receipts', { method: 'POST', body: formData })).data;
 }
@@ -99,3 +100,4 @@ export async function getReceiptImageUrl(receiptId) {
   if (!res.ok) throw new Error('이미지를 불러오지 못했습니다');
   return URL.createObjectURL(await res.blob());
 }
+

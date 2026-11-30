@@ -1,4 +1,5 @@
 const fs = require('fs');
+const {imageFormat}=require('../utils/imageFormat');
 const { GoogleGenAI } = require('@google/genai');
 const { recognizeWithFallback } = require('../utils/ocrRetry');
 
@@ -88,14 +89,17 @@ function ocrError(status, code, message) {
 // Provider-specific error semantics stay in this file so a future model swap
 // (e.g. Gemini → Claude) only touches the OCR service.
 async function extractReceiptItems(imagePath, docType = 'purchase') {
-  const imageBase64 = fs.readFileSync(imagePath, { encoding: 'base64' });
+  const bytes=fs.readFileSync(imagePath);
+  const format=imageFormat(bytes);
+  if(!format)throw ocrError(422,'OCR_IMAGE_FORMAT','JPG, PNG 또는 WEBP 사진을 선택해주세요.');
+  const imageBase64=bytes.toString('base64');
 
   const request = {
     contents: [
       {
         role: 'user',
         parts: [
-          { inlineData: { mimeType: mediaTypeFromExt(imagePath), data: imageBase64 } },
+          { inlineData: { mimeType: format.mime, data: imageBase64 } },
           { text: docType === 'sale' ? SALE_PROMPT : EXTRACTION_PROMPT },
         ],
       },
