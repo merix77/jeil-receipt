@@ -42,6 +42,13 @@ async function run(port){
   }
   assert.ok(purchaseFlags({...rawOptional,trace_number:''},{tradeDate:'2026-11-30',weight:2.5,uncertainFields:[]},'2026-11-30').includes('trace_number'));
   log('PASS optional slaughterhouse validation, required trace warning retained');
+  for(const value of ['',null,'판독불가?','돼지']){
+    assert.ok(!purchaseFlags({...rawOptional,meat_type:value},{tradeDate:'2026-11-30',weight:2.5,uncertainFields:[]},'2026-11-30').includes('meat_type'));
+  }
+  const matchOptional=require('../utils/ledgerReconcile').reconcile;
+  assert.equal(matchOptional([{...rawOptional,meat_type:''}],[['2026-11-30','돈육',2.5,'국산','등갈비','','','001234567890','제일테스트']]).status,'existing');
+  log('PASS optional meat type and historical matching');
+
   const previous=await pool.query("SELECT id FROM receipts WHERE doc_type='purchase' AND EXISTS (SELECT 1 FROM receipt_items WHERE receipt_id=receipts.id AND supplier='제일테스트' AND trace_number='001234567890')");
   if(previous.rowCount){
     log('Gemini key configured='+Boolean(process.env.GEMINI_API_KEY?.trim()));
