@@ -100,3 +100,9 @@ export async function getReceiptImageUrl(receiptId) {
   if (!res.ok) throw new Error('이미지를 불러오지 못했습니다');
   return URL.createObjectURL(await res.blob());
 }
+
+export async function restorePurchasePhoto(id,file){
+  const form=new FormData();
+  form.append('image',file,'receipt.jpg');
+  return (await request('/receipts/'+id+'/image/restore',{method:'POST',body:form})).data;
+}
