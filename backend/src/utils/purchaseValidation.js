@@ -37,4 +37,27 @@ function purchaseFlags(raw,normalized,today=kstToday()) {
   return [...flags];
 }
 
-module.exports = { kstToday, parseDate, suspiciousDate, purchaseFlags };
+function parseMoney(value) {
+  if (value === null || value === undefined || String(value).trim() === '') return null;
+  const s=String(value).trim();
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(s)) return NaN;
+  const n=Number(s.replace(/,/g,''));
+  return Number.isFinite(n)&&n>=0&&n<1e12?n:NaN;
+}
+
+function priceStatus(weight,unit,amount) {
+  const w=Number(weight),u=parseMoney(unit),a=parseMoney(amount);
+  if(u===null||a===null) return 'missing';
+  if(!Number.isFinite(u)||!Number.isFinite(a)||!Number.isFinite(w)||w<=0||u<=0||a<=0) return 'invalid';
+  return Math.abs(Math.round(w*u)-a)<=1?'verified':'mismatch';
+}
+
+function normalizeMoney(value,field,flags) {
+  const raw=String(value??'').trim();
+  const n=parseMoney(raw.replace(/\?$/,'').trim());
+  if(raw.endsWith('?')||n===null||!Number.isFinite(n)||n<=0) flags.push(field);
+  return Number.isFinite(n)&&n>0?n:null;
+}
+
+module.exports = { kstToday, parseDate, suspiciousDate, purchaseFlags, parseMoney, priceStatus, normalizeMoney };
+
