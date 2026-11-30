@@ -42,6 +42,18 @@ async function run(port){
       assert.equal(g.data.spreadsheetId,report);assert.equal(l.data.spreadsheetId,ledger);
       log('PASS Google Sheets authentication and both test spreadsheet reads');
     }catch(e){log('FAIL Google Sheets read '+(e.code||'unknown'));}
+    const names=['GOOGLE_DRIVE_CLIENT_ID','GOOGLE_DRIVE_CLIENT_SECRET','GOOGLE_DRIVE_REFRESH_TOKEN'];
+    const crypto=require('node:crypto');
+    for(const name of names){
+      const v=process.env[name]||'';
+      log('Credential diagnostic '+name+' present='+Boolean(v)+' length='+v.length+' whitespace='+(/\s/.test(v))+' quotes='+(/^["']|["']$/.test(v))+' fingerprint='+crypto.createHash('sha256').update(v).digest('hex').slice(0,12));
+    }
+    try {
+      const body=new URLSearchParams({client_id:process.env.GOOGLE_DRIVE_CLIENT_ID||'',client_secret:process.env.GOOGLE_DRIVE_CLIENT_SECRET||'',refresh_token:process.env.GOOGLE_DRIVE_REFRESH_TOKEN||'',grant_type:'refresh_token'});
+      const response=await fetch('https://oauth2.googleapis.com/token',{method:'POST',body,signal:AbortSignal.timeout(20000)});
+      const data=await response.json();
+      log('Direct token exchange status='+response.status+' result='+(data.access_token?'SUCCESS':String(data.error||'UNKNOWN').replace(/[^a-zA-Z_]/g,'')));
+    }catch(e){log('Direct token exchange transport error');}
     try{
       const {google}=require('googleapis');
       const auth=new google.auth.OAuth2(process.env.GOOGLE_DRIVE_CLIENT_ID,process.env.GOOGLE_DRIVE_CLIENT_SECRET);
