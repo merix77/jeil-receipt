@@ -2,6 +2,7 @@ const pool = require('../config/db');
 const { extractReceiptItems } = require('../services/ocrService');
 const { appendRows } = require('../services/sheetsService');
 const { todayStr } = require('../utils/date');
+const { parseDate, kstToday, purchaseFlags, parseMoney, priceStatus, normalizeMoney } = require('../utils/purchaseValidation');
 
 // The OCR prompt tells Gemini to mark unreadable guesses with a trailing "?".
 // That marker is fine in VARCHAR columns (the UI highlights it), but it must
@@ -15,10 +16,9 @@ function normalizeTypedFields(raw) {
     tradeDate = tradeDate.slice(0, -1).trim();
     uncertainFields.push('trade_date');
   }
-  const m = tradeDate.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-  tradeDate = m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : '';
+  tradeDate = parseDate(tradeDate) || '';
   if (!tradeDate) {
-    tradeDate = todayStr();
+    tradeDate = kstToday();
     if (!uncertainFields.includes('trade_date')) uncertainFields.push('trade_date');
   }
 
@@ -76,6 +76,7 @@ async function isDuplicateReceipt(docType, items) {
 const ITEM_COLUMNS = [
   'receipt_id', 'trade_date', 'meat_type', 'weight_kg', 'origin', 'cut_name',
   'grade', 'slaughterhouse', 'trace_number', 'supplier', 'note', 'is_uncertain', 'uncertain_fields',
+  'raw_product_name', 'brand', 'storage_state', 'unit_price_kg', 'line_amount', 'price_status',
 ];
 
 async function createReceipt(req, res) {
@@ -102,9 +103,24 @@ async function createReceipt(req, res) {
     });
   }
 
-  const normalized = items.map((item) => ({ ...item, ...normalizeTypedFields(item) }));
+  const normalized = items.map((item) => {
+    const normalized = { ...item, ...normalizeTypedFields(item) };
+    if (docType === 'purchase') {
+      normalized.uncertainFields = purchaseFlags(item, normalized);
+      // Preserve the source, and warn on inferred cut names not visibly present in it.
+      const compact = (v) => String(v ?? '').replace(/[\s?]/g, '');
+      if (!compact(item.raw_product_name)) normalized.uncertainFields.push('raw_product_name');
+      else if (!compact(item.raw_product_name).includes(compact(item.cut_name))) normalized.uncertainFields.push('cut_name');
+      normalized.unit_price_kg = normalizeMoney(item.unit_price_kg, 'unit_price_kg', normalized.uncertainFields);
+      normalized.line_amount = normalizeMoney(item.line_amount, 'line_amount', normalized.uncertainFields);
+      normalized.price_status = priceStatus(normalized.weight, normalized.unit_price_kg, normalized.line_amount);
+      if (normalized.price_status === 'mismatch') normalized.uncertainFields.push('unit_price_kg', 'line_amount');
+      normalized.uncertainFields = [...new Set(normalized.uncertainFields)];
+    }
+    return normalized;
+  });
 
-  if (await isDuplicateReceipt(docType, normalized)) {
+  if (docType === 'sale' && await isDuplicateReceipt(docType, normalized)) {
     return res.status(409).json({
       success: false,
       error: docType === 'sale'
@@ -132,7 +148,8 @@ async function createReceipt(req, res) {
         params.push(
           receipt.id, item.tradeDate, item.meat_type, item.weight, item.origin,
           item.cut_name, item.grade, item.slaughterhouse, item.trace_number, item.supplier,
-          item.note, item.uncertainFields.length > 0, item.uncertainFields
+          item.note, item.uncertainFields.length > 0, item.uncertainFields,
+          item.raw_product_name, item.brand, item.storage_state, item.unit_price_kg, item.line_amount, item.price_status
         );
         const base = i * ITEM_COLUMNS.length;
         return `(${ITEM_COLUMNS.map((_, j) => `$${base + j + 1}`).join(', ')})`;
@@ -155,57 +172,86 @@ async function createReceipt(req, res) {
   res.json({ success: true, data: { receipt, items: insertedItems }, message: 'OCR extraction complete' });
 }
 
+function invalid(message, code = 'INVALID_ITEMS', status = 400) {
+  const err = new Error(message);
+  err.code = code;
+  err.status = status;
+  return err;
+}
+
 async function updateReceiptItems(req, res) {
   const { id } = req.params;
-  const { items } = req.body;
-
-  // User-edited values are free text — validate the typed columns up front so a
-  // typo returns a clear 400 instead of a DB cast error.
-  for (const item of items) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(item.trade_date || '')) {
-      return res.status(400).json({
-        success: false,
-        error: `거래년월일은 YYYY-MM-DD 형식으로 입력해주세요 (입력값: "${item.trade_date}")`,
-        code: 'INVALID_TRADE_DATE',
-      });
-    }
-    if (item.weight_kg !== null && item.weight_kg !== '' && !Number.isFinite(Number(item.weight_kg))) {
-      return res.status(400).json({
-        success: false,
-        error: `물량(kg)은 숫자로 입력해주세요 (입력값: "${item.weight_kg}")`,
-        code: 'INVALID_WEIGHT',
-      });
-    }
+  const { items, purchase_reviewed } = req.body;
+  if (!Array.isArray(items) || !items.length || items.some(it => !it || typeof it !== 'object')) {
+    throw invalid('검토할 품목이 없습니다.');
   }
-
+  const client = await pool.connect();
   const updated = [];
-  for (const item of items) {
-    // The user has reviewed this item, so the uncertainty flags are cleared.
-    const { rows: [row] } = await pool.query(
-      `UPDATE receipt_items SET
-        trade_date = $1, meat_type = $2, weight_kg = $3, origin = $4, cut_name = $5,
-        grade = $6, slaughterhouse = $7, trace_number = $8, supplier = $9, note = $10,
-        is_uncertain = FALSE, uncertain_fields = NULL, updated_at = NOW()
-       WHERE id = $11 AND receipt_id = $12
-       RETURNING *`,
-      [
-        item.trade_date, item.meat_type, item.weight_kg === '' ? null : item.weight_kg,
-        item.origin, item.cut_name,
-        item.grade, item.slaughterhouse, item.trace_number, item.supplier, item.note,
-        item.id, id,
-      ]
+  try {
+    await client.query('BEGIN');
+    const { rows: [receipt] } = await client.query(
+      'SELECT * FROM receipts WHERE id = $1 AND is_deleted = FALSE FOR UPDATE', [id]
     );
-    if (row) updated.push(row);
-  }
-
-  res.json({ success: true, data: { items: updated }, message: 'Items updated' });
+    if (!receipt) throw invalid('해당 거래명세서를 찾을 수 없습니다.', 'NOT_FOUND', 404);
+    if (receipt.sheet_synced || receipt.ledger_write_started_at) {
+      throw invalid('이미 기록했거나 장부 반영 확인이 필요한 거래입니다.', 'RECEIPT_LOCKED', 409);
+    }
+    const purchase = receipt.doc_type === 'purchase';
+    if (purchase && purchase_reviewed !== true) {
+      throw invalid('날짜·품목·이력번호·금액을 원본과 대조했다는 확인이 필요합니다.', 'REVIEW_REQUIRED');
+    }
+    const { rows: existing } = await client.query(
+      'SELECT id FROM receipt_items WHERE receipt_id = $1 AND is_deleted = FALSE', [id]
+    );
+    const actual = new Set(existing.map(it => String(it.id)));
+    const submitted = new Set(items.map(it => String(it.id)));
+    if (items.length !== existing.length || submitted.size !== actual.size || [...submitted].some(v => !actual.has(v))) {
+      throw invalid('품목이 누락되었거나 중복되었습니다. 화면을 다시 열어주세요.');
+    }
+    for (const item of items) {
+      const date = parseDate(item.trade_date);
+      if (!date) throw invalid('거래년월일을 실제 날짜로 입력해주세요.', 'INVALID_TRADE_DATE');
+      if (Object.entries(item).some(([key,v]) => key !== 'raw_product_name' && typeof v === 'string' && v.trim().endsWith('?'))) {
+        throw invalid('물음표가 남아 있는 항목을 원본과 대조해주세요.', 'REVIEW_REQUIRED');
+      }
+      const w = item.weight_kg == null || String(item.weight_kg).trim() === '' ? null : Number(item.weight_kg);
+      if (w !== null && (!Number.isFinite(w) || w < 0 || w >= 1e8)) throw invalid('물량(kg)을 확인해주세요.', 'INVALID_WEIGHT');
+      if (purchase && (!(w > 0) || !String(item.cut_name ?? '').trim() || !String(item.supplier ?? '').trim())) {
+        throw invalid('매입처·품목명·중량은 반드시 확인해주세요.');
+      }
+      const u = purchase ? parseMoney(item.unit_price_kg) : null;
+      const a = purchase ? parseMoney(item.line_amount) : null;
+      if ((u !== null && !(Number.isFinite(u) && u > 0)) || (a !== null && !(Number.isFinite(a) && a > 0))) {
+        throw invalid('단가와 금액은 양수로 입력하거나 원본에 없으면 비워주세요.', 'INVALID_PRICE');
+      }
+      const status = purchase ? priceStatus(w,u,a) : null;
+      const { rows: [row] } = await client.query(
+        `UPDATE receipt_items SET
+          trade_date=$1, meat_type=$2, weight_kg=$3, origin=$4, cut_name=$5,
+          grade=$6, slaughterhouse=$7, trace_number=$8, supplier=$9, note=$10,
+          raw_product_name=$11, brand=$12, storage_state=$13, unit_price_kg=$14,
+          line_amount=$15, price_status=$16, is_uncertain=FALSE, uncertain_fields=NULL, updated_at=NOW()
+         WHERE id=$17 AND receipt_id=$18 AND is_deleted=FALSE RETURNING *`,
+        [date,item.meat_type,w,item.origin,item.cut_name,item.grade,item.slaughterhouse,
+          item.trace_number,item.supplier,item.note,item.raw_product_name,item.brand,item.storage_state,
+          u,a,status,item.id,id]
+      );
+      updated.push(row);
+    }
+    if (purchase) await client.query('UPDATE receipts SET purchase_reviewed_at=NOW() WHERE id=$1',[id]);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally { client.release(); }
+  res.json({success:true,data:{items:updated},message:'Items updated'});
 }
 
 async function confirmReceipt(req, res) {
   const { id } = req.params;
 
   const { rows: [receipt] } = await pool.query(
-    'SELECT id, doc_type, sheet_synced FROM receipts WHERE id = $1 AND is_deleted = FALSE',
+    'SELECT id, doc_type, sheet_synced, purchase_reviewed_at FROM receipts WHERE id = $1 AND is_deleted = FALSE',
     [id]
   );
   if (!receipt) {
@@ -222,6 +268,10 @@ async function confirmReceipt(req, res) {
   );
   if (items.length === 0) {
     return res.status(422).json({ success: false, error: '기록할 항목이 없습니다', code: 'NO_ITEMS' });
+  }
+
+  if (receipt.doc_type === 'purchase' && (!receipt.purchase_reviewed_at || items.some(it => it.is_uncertain || !parseDate(it.trade_date)))) {
+    throw invalid('원본과 대조한 뒤 장부에 기록해주세요.', 'REVIEW_REQUIRED');
   }
 
   try {
@@ -250,7 +300,8 @@ async function listReceipts(req, res) {
   }
 
   const { rows } = await pool.query(
-    `SELECT r.id, r.created_at, r.doc_type, r.image_url, r.sheet_synced, r.sheet_synced_at, r.sync_error,
+    `SELECT r.id, r.created_at, r.doc_type, r.image_url, r.sheet_synced, r.sheet_synced_at, r.sync_error, r.purchase_reviewed_at, r.ledger_write_started_at,
+            r.drive_file_id, r.report_synced_at, r.archive_error,
             COALESCE(
               json_agg(
                 json_build_object(
@@ -258,7 +309,9 @@ async function listReceipts(req, res) {
                   'weight_kg', ri.weight_kg, 'origin', ri.origin, 'cut_name', ri.cut_name,
                   'grade', ri.grade, 'slaughterhouse', ri.slaughterhouse,
                   'trace_number', ri.trace_number, 'supplier', ri.supplier, 'note', ri.note,
-                  'is_uncertain', ri.is_uncertain, 'uncertain_fields', ri.uncertain_fields
+                  'is_uncertain', ri.is_uncertain, 'uncertain_fields', ri.uncertain_fields,
+                  'raw_product_name', ri.raw_product_name, 'brand', ri.brand, 'storage_state', ri.storage_state,
+                  'unit_price_kg', ri.unit_price_kg, 'line_amount', ri.line_amount, 'price_status', ri.price_status
                 ) ORDER BY ri.id
               ) FILTER (WHERE ri.id IS NOT NULL), '[]'
             ) AS items
