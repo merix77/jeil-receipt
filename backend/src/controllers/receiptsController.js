@@ -331,7 +331,7 @@ async function confirmPurchase(req,res) {
       }
       const reconciliation=await reconcilePurchaseLedger(items);
       if(reconciliation.status==='ambiguous'||(duplicates.length&&reconciliation.status!=='existing')) {
-        throw invalid('기존 매입장부에 유사하거나 일부 일치하는 자료가 있습니다. 중복 방지를 위해 날짜·품목·중량·이력번호·매입처를 확인해주세요.','LEDGER_RECONCILE_REQUIRED',409);
+        throw invalid('기존 매입장부에 일부 거래일자와 매입처만 일치하거나 기존 등록 상태가 다릅니다. 거래일자와 매입처 상호를 확인해주세요.','LEDGER_RECONCILE_REQUIRED',409);
       }
       if(reconciliation.status==='existing'){
         if(!reportingEnabled()) throw invalid('매입단가 관리 연결 설정을 확인해주세요. 기존 장부에는 추가하지 않았습니다.','REPORT_DISABLED',503);
