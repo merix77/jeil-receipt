@@ -27,7 +27,7 @@ function purchaseFlags(raw,normalized,today=kstToday()) {
   const flags=new Set(normalized.uncertainFields);
   if (!parseDate(String(raw.trade_date??'').replace(/\?$/,'').trim())||suspiciousDate(normalized.tradeDate,today)) flags.add('trade_date');
   if(!(typeof normalized.weight==='number'&&Number.isFinite(normalized.weight)&&normalized.weight>0)) flags.add('weight_kg');
-  for(const field of ['meat_type','origin','cut_name','trace_number','supplier']){
+  for(const field of ['origin','cut_name','trace_number','supplier']){
     if(typeof raw[field]!=='string'||!raw[field].trim()||raw[field].trim().endsWith('?')) flags.add(field);
   }
   for(const field of ['grade']){
