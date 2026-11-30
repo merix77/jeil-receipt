@@ -30,10 +30,9 @@ function purchaseFlags(raw,normalized,today=kstToday()) {
   for(const field of ['meat_type','origin','cut_name','trace_number','supplier']){
     if(typeof raw[field]!=='string'||!raw[field].trim()||raw[field].trim().endsWith('?')) flags.add(field);
   }
-  for(const field of ['grade','slaughterhouse']){
+  for(const field of ['grade']){
     if(typeof raw[field]==='string'&&raw[field].trim().endsWith('?')) flags.add(field);
   }
-  if(/^(국산|국내산|한국|대한민국)$/.test(String(raw.origin??'').trim())&&!String(raw.slaughterhouse??'').trim()) flags.add('slaughterhouse');
   return [...flags];
 }
 
