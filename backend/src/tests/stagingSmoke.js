@@ -26,7 +26,51 @@ async function run(port){
   const unauthorized=await fetch(base+'/receipts',{headers:{'x-api-key':h['x-api-key']}});
   assert.equal(unauthorized.status,401);log('PASS owner authentication');
   const previous=await pool.query("SELECT id FROM receipts WHERE doc_type='purchase' AND EXISTS (SELECT 1 FROM receipt_items WHERE receipt_id=receipts.id AND supplier='제일테스트' AND trace_number='001234567890')");
-  if(previous.rowCount){log('SKIP existing synthetic receipt; inspect prior results');return;}
+  if(previous.rowCount){
+    log('Gemini key configured='+Boolean(process.env.GEMINI_API_KEY?.trim()));
+    const file=path.join(require('node:os').tmpdir(),'jeil-ocr-check.png');
+    fs.writeFileSync(file,fixture);
+    try {
+      const raw=await require('../services/ocrService').extractReceiptItems(file,'purchase');
+      log('PASS actual Gemini response; rows='+raw.length);
+      log('OCR synthetic comparison '+JSON.stringify({oneRow:raw.length===1,date:raw[0]?.trade_date==='2026-11-30',cut:raw[0]?.cut_name==='등갈비',weight:Number(raw[0]?.weight_kg)===2.5,unit:Number(raw[0]?.unit_price_kg)===10000,amount:Number(raw[0]?.line_amount)===25000}));
+    }catch(e){log('FAIL Gemini OCR '+(e.code||'unknown'));}
+    finally{fs.unlinkSync(file);}
+    try{
+      const g=await sheets.spreadsheets.get({spreadsheetId:report,fields:'spreadsheetId'});
+      const l=await sheets.spreadsheets.get({spreadsheetId:ledger,fields:'spreadsheetId'});
+      assert.equal(g.data.spreadsheetId,report);assert.equal(l.data.spreadsheetId,ledger);
+      log('PASS Google Sheets authentication and both test spreadsheet reads');
+    }catch(e){log('FAIL Google Sheets read '+(e.code||'unknown'));}
+    try{
+      const {google}=require('googleapis');
+      const auth=new google.auth.OAuth2(process.env.GOOGLE_DRIVE_CLIENT_ID,process.env.GOOGLE_DRIVE_CLIENT_SECRET);
+      auth.setCredentials({refresh_token:process.env.GOOGLE_DRIVE_REFRESH_TOKEN});
+      const token=await auth.getAccessToken();assert.ok(token.token);
+      log('PASS Google Drive OAuth refresh');
+    }catch(e){log('FAIL Google Drive OAuth '+(e.response?.data?.error||e.code||'unknown'));return;}
+    const id=previous.rows[0].id;
+    const rec=(await pool.query('SELECT * FROM receipts WHERE id=$1',[id])).rows[0];
+    if(!rec.sheet_synced){
+      fs.mkdirSync(path.resolve(process.env.UPLOAD_DIR||'./uploads'),{recursive:true});
+      const restored=path.resolve(process.env.UPLOAD_DIR||'./uploads','staging-synthetic.png');
+      fs.writeFileSync(restored,fixture);
+      await pool.query('UPDATE receipts SET image_url=$1 WHERE id=$2',[restored,id]);
+    }
+    const result=await api('/receipts/'+id+'/confirm',{method:'POST'});
+    assert.ok(!result.data.warning,'report sync warning');
+    const db=(await pool.query('SELECT * FROM receipts WHERE id=$1',[id])).rows[0];
+    assert.ok(db.sheet_synced&&db.report_synced_at&&db.drive_file_id);
+    log('PASS DB confirmed and Drive/report timestamps');
+    const remote=await readArchivedImage(db.drive_file_id);const chunks=[];for await(const c of remote.data)chunks.push(c);assert.ok(Buffer.concat(chunks).equals(fixture));log('PASS Drive file bytes match');
+    const it=(await pool.query('SELECT id FROM receipt_items WHERE receipt_id=$1',[id])).rows[0];
+    const row=(await sheets.spreadsheets.values.get({spreadsheetId:report,range:"'매입원장'!A"+(Number(it.id)+1)+":T"+(Number(it.id)+1),valueRenderOption:'UNFORMATTED_VALUE'})).data.values[0];
+    assert.equal(Number(row[12]),2.5);assert.equal(Number(row[13]),10000);assert.equal(Number(row[14]),25000);assert.equal(row[15],'검증완료');log('PASS report amount 25000');
+    const read=async()=> (await sheets.spreadsheets.values.get({spreadsheetId:ledger,range:"'2026-11'!A1:I100",valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
+    const before=await read();assert.equal(before.filter(r=>r[7]==='001234567890').length,1);
+    await api('/receipts/'+id+'/confirm',{method:'POST'});assert.deepEqual(await read(),before);log('PASS duplicate confirmation prevented');
+    return;
+  }
   fs.mkdirSync(path.resolve(process.env.UPLOAD_DIR||'./uploads'),{recursive:true});
   const form=new FormData();form.append('doc_type','purchase');form.append('image',new Blob([fixture],{type:'image/png'}),'staging-fixture.png');
   log('Gemini key configured='+Boolean(process.env.GEMINI_API_KEY?.trim())+' expected format='+/^AIza[\w-]{30,}$/.test(process.env.GEMINI_API_KEY?.trim()||''));
