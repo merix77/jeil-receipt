@@ -38,7 +38,11 @@ async function archivePurchase(client,receipt,items) {
     return id;
   }
   const date=items[0].trade_date, month=date.slice(0,7);
-  const root=process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || await folder(drive,'root','제일축산 PREMIUM 거래내역서','root-v1');
+  // Staging must never discover or write into the production archive root.
+  const staging=process.env.JEIL_ENV==='staging';
+  const root=staging
+    ? await folder(drive,'root','[테스트 전용] 제일축산 거래내역서','root-staging-v1')
+    : process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || await folder(drive,'root','제일축산 PREMIUM 거래내역서','root-v1');
   const year=await folder(drive,root,date.slice(0,4)+'년','year-'+date.slice(0,4));
   const target=await folder(drive,year,month.slice(5)+'월','month-'+month);
   const supplier=String(items[0].supplier||'매입처미확인').replace(/[\\/:*?"<>|]/g,'_').slice(0,80);
