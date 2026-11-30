@@ -149,7 +149,7 @@ async function createReceipt(req, res) {
       .map((item, i) => {
         params.push(
           receipt.id, item.tradeDate, item.meat_type, item.weight, item.origin,
-          item.cut_name, item.grade, item.slaughterhouse, item.trace_number, item.supplier,
+          item.cut_name, item.grade, optionalSlaughterhouse(item.slaughterhouse), item.trace_number, item.supplier,
           item.note, item.uncertainFields.length > 0, item.uncertainFields,
           item.raw_product_name, item.brand, item.storage_state, item.unit_price_kg, item.line_amount, item.price_status
         );
@@ -172,6 +172,11 @@ async function createReceipt(req, res) {
   }
 
   res.json({ success: true, data: { receipt, items: insertedItems }, message: 'OCR extraction complete' });
+}
+
+function optionalSlaughterhouse(value) {
+  const s=typeof value==='string'?value.trim():'';
+  return s.endsWith('?')?'':s;
 }
 
 function invalid(message, code = 'INVALID_ITEMS', status = 400) {
@@ -214,7 +219,7 @@ async function updateReceiptItems(req, res) {
     for (const item of items) {
       const date = parseDate(item.trade_date);
       if (!date) throw invalid('거래년월일을 실제 날짜로 입력해주세요.', 'INVALID_TRADE_DATE');
-      if (Object.entries(item).some(([key,v]) => key !== 'raw_product_name' && typeof v === 'string' && v.trim().endsWith('?'))) {
+      if (Object.entries(item).some(([key,v]) => key !== 'raw_product_name' && key !== 'slaughterhouse' && typeof v === 'string' && v.trim().endsWith('?'))) {
         throw invalid('물음표가 남아 있는 항목을 원본과 대조해주세요.', 'REVIEW_REQUIRED');
       }
       const w = item.weight_kg == null || String(item.weight_kg).trim() === '' ? null : Number(item.weight_kg);
@@ -235,7 +240,7 @@ async function updateReceiptItems(req, res) {
           raw_product_name=$11, brand=$12, storage_state=$13, unit_price_kg=$14,
           line_amount=$15, price_status=$16, is_uncertain=FALSE, uncertain_fields=NULL, updated_at=NOW()
          WHERE id=$17 AND receipt_id=$18 AND is_deleted=FALSE RETURNING *`,
-        [date,item.meat_type,w,item.origin,item.cut_name,item.grade,item.slaughterhouse,
+        [date,item.meat_type,w,item.origin,item.cut_name,item.grade,optionalSlaughterhouse(item.slaughterhouse),
           item.trace_number,item.supplier,item.note,item.raw_product_name,item.brand,item.storage_state,
           u,a,status,item.id,id]
       );
