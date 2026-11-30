@@ -51,7 +51,8 @@ export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
     setError(null);
     try {
       await updateReceiptItems(receipt.id, items, reviewed);
-      await confirmReceipt(receipt.id);
+      const result=await confirmReceipt(receipt.id);
+      if(result.warning) window.alert(result.warning);
       onDone();
     } catch (err) {
       setError(err.message);
