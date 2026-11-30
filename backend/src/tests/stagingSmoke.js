@@ -25,6 +25,16 @@ async function run(port){
   }
   const unauthorized=await fetch(base+'/receipts',{headers:{'x-api-key':h['x-api-key']}});
   assert.equal(unauthorized.status,401);log('PASS owner authentication');
+  if(process.env.OWNER_PIN){
+    const unlock=(pin)=>fetch(base+'/auth/unlock',{method:'POST',headers:{'x-api-key':h['x-api-key'],'Content-Type':'application/json'},body:JSON.stringify({pin})});
+    const bad=await unlock('invalid-test-pin');assert.equal(bad.status,401);
+    const ok=await unlock(process.env.OWNER_PIN);assert.equal(ok.status,200);
+    const token=(await ok.json()).data.token;assert.equal(token,process.env.OWNER_ACCESS_TOKEN);
+    assert.equal((await fetch(base+'/receipts',{headers:{'x-api-key':h['x-api-key'],'x-owner-token':token}})).status,200);
+    for(let i=0;i<5;i++)assert.equal((await unlock('invalid-test-pin')).status,401);
+    assert.equal((await unlock(process.env.OWNER_PIN)).status,429);
+    log('PASS one-time PIN exchange, persistent token access and five-attempt limit');
+  }
   const previous=await pool.query("SELECT id FROM receipts WHERE doc_type='purchase' AND EXISTS (SELECT 1 FROM receipt_items WHERE receipt_id=receipts.id AND supplier='제일테스트' AND trace_number='001234567890')");
   if(previous.rowCount){
     log('Gemini key configured='+Boolean(process.env.GEMINI_API_KEY?.trim()));
