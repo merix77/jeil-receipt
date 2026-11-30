@@ -48,7 +48,11 @@ const EXTRACTION_PROMPT = `다음은 축산물 거래명세서(또는 거래내�
     "slaughterhouse": "",
     "trace_number": "",
     "supplier": "",
-    "raw_product_name": ""
+    "raw_product_name": "",
+    "brand": "",
+    "storage_state": "",
+    "unit_price_kg": "",
+    "line_amount": ""
   }
 ]
 
@@ -57,6 +61,8 @@ const EXTRACTION_PROMPT = `다음은 축산물 거래명세서(또는 거래내�
 - 거래일자는 상단 일자/거래일자/배송일자를 사용. 가공일자, 도축일자, 최종입금일, 하단의 다른 문서 날짜는 사용 금지. 연도 네 자리 특히 0과 6을 원본에서 재확인. 26년처럼 두 자리 표기는 명확할 때 2026년으로 해석. 가려지거나 판독 불가하면 빈 문자열. 오늘 날짜를 추정해 채우지 말 것.
 - 공급자(매도인) 상호를 supplier에 입력. 문서 제목이 매출이어도 공급받는자가 제일축산이면 매입 기록이다.
 - 물량은 중량(kg) 열만 사용. 수량/BOX 열과 혼동하지 말 것.
+- unit_price_kg는 kg당 단가, line_amount는 해당 품목 행의 공급가액/금액을 원본 숫자 그대로 추출. 합계·전일미수·부가세·입금액과 혼동 금지. 박스당/개당 단가인지 불명확하거나 단가 열이 없으면 빈 문자열. 값을 임의 계산하여 채우지 말 것.
+- storage_state에는 원문에 표시된 냉장/냉동만 입력. brand에는 원문에 명시된 브랜드를 입력. 없으면 빈 문자열.
 - raw_product_name은 원문 그대로 전사. 축종/원산지/부위/등급은 이 원문과 해당 열에 근거해 분리. 브랜드와 냉장/냉동 표시는 부위명과 구분.
 - 부위명은 원문 보존 우선: 설도를 척갈비로, 등갈비를 돈갈비로 바꾸지 말 것. 목전지, 미전지, 미삼겹살, 보섭살, 도가니살, 꾸리살, 부채살, 앞다리/꾸리살 등은 서로 다른 원문을 임의 통합하지 말 것.
 - 이력번호는 문자열로 원문 그대로, 앞의 0 또는 영문 L을 유지. 유사 숫자를 추정하지 말 것. 도축장 열에 여러 이름이 있으면 모두 전사하고 다른 행의 값을 옮기지 말 것.
@@ -124,7 +130,7 @@ async function extractReceiptItems(imagePath, docType = 'purchase') {
   }
   // Gemini can legally return an object despite the array-only prompt —
   // anything but an array must fail here, not crash downstream.
-  if (!Array.isArray(parsed)) {
+  if (!Array.isArray(parsed) || parsed.some(item => !item || typeof item !== 'object' || Array.isArray(item))) {
     console.error('OCR response is not a JSON array:', response.text);
     throw ocrError(502, 'OCR_FAILED', 'OCR 응답 해석에 실패했습니다. 다시 시도해주세요.');
   }
