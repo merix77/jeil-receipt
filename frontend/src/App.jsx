@@ -59,7 +59,7 @@ export default function App() {
     async function restorePendingReceipt() {
       const receipts = await listReceipts(monthStr(new Date()));
       const today = todayStr();
-      const pending = receipts.find((r) => !r.sheet_synced && localDateStr(r.created_at) === today);
+      const pending = receipts.find((r) => !r.sheet_synced && !r.ledger_write_started_at && localDateStr(r.created_at) === today);
       if (!pending) return;
       setActiveReceipt({ receipt: pending, items: pending.items });
       navigate({ screen: 'review' });
