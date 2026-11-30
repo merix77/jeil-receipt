@@ -162,4 +162,46 @@ async function appendYield(measurement, parts) {
   ]]);
 }
 
-module.exports = { appendRows, appendYield };
+
+const PURCHASE_MARKER = 'jeil_purchase_receipt_v1';
+async function hasPurchaseMarker(receiptId) {
+  const spreadsheetId = process.env.SHEET_ID_PURCHASE;
+  const response = await sheets.spreadsheets.developerMetadata.search({
+    spreadsheetId,
+    requestBody: {dataFilters:[{developerMetadataLookup:{
+      metadataKey:PURCHASE_MARKER,metadataValue:String(receiptId),visibility:'DOCUMENT'
+    }}]}
+  });
+  return (response.data.matchedDeveloperMetadata || []).length > 0;
+}
+
+// A single atomic Sheets batch writes both the legal rows and the receipt marker.
+// The caller serializes writes with a database lock and blocks ambiguous retries.
+async function preparePurchaseWrite(receiptId, items) {
+  const spreadsheetId = process.env.SHEET_ID_PURCHASE;
+  const byMonth = new Map();
+  for(const it of items) {
+    const month=it.trade_date.slice(0,7);
+    if(!byMonth.has(month)) byMonth.set(month,[]);
+    byMonth.get(month).push(DOC_TYPES.purchase.toRow(it));
+  }
+  const requests=[];
+  for(const [month,values] of byMonth) {
+    let meta=await sheets.spreadsheets.get({spreadsheetId,fields:'sheets.properties'});
+    await ensureMonthTab(spreadsheetId,meta.data.sheets,month);
+    meta=await sheets.spreadsheets.get({spreadsheetId,fields:'sheets.properties'});
+    const props=meta.data.sheets.find(s=>s.properties.title===month).properties;
+    const existing=await sheets.spreadsheets.values.get({spreadsheetId,range:"'"+month+"'!A:A"});
+    const start=(existing.data.values||[]).length;
+    const needed=start+values.length-props.gridProperties.rowCount;
+    if(needed>0) requests.push({appendDimension:{sheetId:props.sheetId,dimension:'ROWS',length:needed}});
+    const rows=values.map(row=>({values:row.map(v=>({userEnteredValue:typeof v==='number'?{numberValue:v}:{stringValue:String(v??'')}}))}));
+    requests.push({updateCells:{start:{sheetId:props.sheetId,rowIndex:start,columnIndex:0},rows,fields:'userEnteredValue'}});
+  }
+  requests.push({createDeveloperMetadata:{developerMetadata:{
+    metadataKey:PURCHASE_MARKER,metadataValue:String(receiptId),visibility:'DOCUMENT',location:{spreadsheet:true}
+  }}});
+  return ()=>sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests}});
+}
+
+module.exports = { appendRows, appendYield, hasPurchaseMarker, preparePurchaseWrite };
