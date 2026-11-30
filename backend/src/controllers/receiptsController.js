@@ -1,7 +1,8 @@
 const pool = require('../config/db');
 const { extractReceiptItems } = require('../services/ocrService');
-const { appendRows } = require('../services/sheetsService');
-const { todayStr } = require('../utils/date');
+const { appendRows, hasPurchaseMarker, preparePurchaseWrite } = require('../services/sheetsService');
+const { archivePurchase, readArchivedImage } = require('../services/driveArchive');
+const { syncPurchaseReport } = require('../services/purchaseReportService');
 const { parseDate, kstToday, purchaseFlags, parseMoney, priceStatus, normalizeMoney } = require('../utils/purchaseValidation');
 
 // The OCR prompt tells Gemini to mark unreadable guesses with a trailing "?".
@@ -247,6 +248,114 @@ async function updateReceiptItems(req, res) {
   res.json({success:true,data:{items:updated},message:'Items updated'});
 }
 
+// Same-day identical whole purchase receipts are flagged only after review.
+// Multiple rows sharing one trace number remain separate; compare row multiplicity.
+function purchaseFingerprint(items) {
+  return items.map(it=>JSON.stringify([
+    it.trade_date,String(it.supplier??'').trim(),String(it.cut_name??'').trim(),
+    String(it.trace_number??'').trim(),Number(it.weight_kg)
+  ])).sort().join('\n');
+}
+async function duplicateConfirmedPurchase(client,id,items) {
+  const dates=[...new Set(items.map(it=>it.trade_date))];
+  const suppliers=[...new Set(items.map(it=>it.supplier))];
+  const {rows}=await client.query(
+    `SELECT ri.receipt_id,ri.trade_date,ri.supplier,ri.cut_name,ri.trace_number,ri.weight_kg
+       FROM receipt_items ri JOIN receipts r ON r.id=ri.receipt_id
+       WHERE r.doc_type='purchase' AND r.sheet_synced=TRUE AND NOT r.is_deleted AND NOT ri.is_deleted
+         AND r.id<>$1 AND r.id IN (
+           SELECT receipt_id FROM receipt_items WHERE trade_date=ANY($2::date[]) AND supplier=ANY($3::text[])
+         )`,[id,dates,suppliers]);
+  const groups=new Map();
+  for(const row of rows) {
+    if(!groups.has(row.receipt_id)) groups.set(row.receipt_id,[]);
+    groups.get(row.receipt_id).push(row);
+  }
+  const fingerprint=purchaseFingerprint(items);
+  return [...groups.values()].some(group=>purchaseFingerprint(group)===fingerprint);
+}
+
+const reportingEnabled=()=>process.env.PURCHASE_REPORT_ENABLED==='1';
+async function completePurchaseReport(client,receipt,items) {
+  if(!reportingEnabled()||receipt.report_synced_at) return null;
+  try {
+    const driveId=await archivePurchase(client,receipt,items);
+    await syncPurchaseReport({...receipt,drive_file_id:driveId},items);
+    await client.query('UPDATE receipts SET report_synced_at=NOW(), archive_error=NULL WHERE id=$1',[receipt.id]);
+    return null;
+  } catch(err) {
+    console.error('Purchase report sync failed:',err.message);
+    const message='장부 기록은 완료됐으나 원본 보관 또는 매입 보고서 반영에 실패했습니다. 거래 조회에서 재전송해주세요.';
+    await client.query('UPDATE receipts SET archive_error=$1 WHERE id=$2',[message,receipt.id]);
+    return message;
+  }
+}
+
+async function confirmPurchase(req,res) {
+  const id=req.params.id;
+  const client=await pool.connect();
+  let locked=false,transaction=false;
+  try {
+    // Serializes purchase ledger and report writes across processes.
+    await client.query('SELECT pg_advisory_lock($1)',[407301]);
+    locked=true;
+    await client.query('BEGIN'); transaction=true;
+    const {rows:[receipt]}=await client.query(
+      "SELECT * FROM receipts WHERE id=$1 AND doc_type='purchase' AND is_deleted=FALSE FOR UPDATE",[id]);
+    if(!receipt) throw invalid('해당 매입 거래를 찾을 수 없습니다.','NOT_FOUND',404);
+    const {rows:items}=await client.query(
+      'SELECT * FROM receipt_items WHERE receipt_id=$1 AND is_deleted=FALSE ORDER BY id',[id]);
+    if(!items.length) throw invalid('기록할 항목이 없습니다.','NO_ITEMS',422);
+    if(receipt.sheet_synced) {
+      await client.query('COMMIT'); transaction=false;
+      // Historic records are not retrospectively archived or treated as price-verified.
+      const warning=receipt.purchase_reviewed_at ? await completePurchaseReport(client,receipt,items) : null;
+      return res.json({success:true,data:{receiptId:id,warning},message:'장부에 기록된 건입니다'});
+    }
+    if(!receipt.purchase_reviewed_at||items.some(it=>it.is_uncertain||!parseDate(it.trade_date))) {
+      throw invalid('원본과 대조한 뒤 장부에 기록해주세요.','REVIEW_REQUIRED');
+    }
+    if(await hasPurchaseMarker(id)) {
+      await client.query('UPDATE receipts SET sheet_synced=TRUE,sheet_synced_at=NOW(),sync_error=NULL WHERE id=$1',[id]);
+      await client.query('COMMIT'); transaction=false;
+    } else {
+      if(receipt.ledger_write_started_at) {
+        throw invalid('이전 장부 전송 결과가 불확실합니다. 중복 방지를 위해 기존 장부 확인이 필요합니다.','LEDGER_RECONCILE_REQUIRED',409);
+      }
+      if(await duplicateConfirmedPurchase(client,id,items)) {
+        throw invalid('같은 날짜·거래처·품목·중량·이력번호의 동일 거래가 이미 기록되어 있습니다.','DUPLICATE_RECEIPT',409);
+      }
+      // Verify archive before writing to legal ledger, so no confirmed photo is lost.
+      if(reportingEnabled()) {
+        try { receipt.drive_file_id=await archivePurchase(client,receipt,items); }
+        catch(err) {
+          console.error('Purchase archive failed:',err.message);
+          throw invalid('구글 드라이브 원본 보관에 실패했습니다. 장부에는 아직 반영하지 않았습니다.','ARCHIVE_FAILED',502);
+        }
+      }
+      const write=await preparePurchaseWrite(id,items);
+      await client.query('UPDATE receipts SET ledger_write_started_at=NOW() WHERE id=$1',[id]);
+      await client.query('COMMIT'); transaction=false;
+      try {
+        await write();
+        await client.query('UPDATE receipts SET sheet_synced=TRUE,sheet_synced_at=NOW(),sync_error=NULL WHERE id=$1',[id]);
+      } catch(err) {
+        console.error('Purchase ledger write failed:',err.message);
+        await client.query('UPDATE receipts SET sync_error=$1 WHERE id=$2',['장부 전송 결과 확인 필요',id]);
+        throw invalid('장부 전송 결과가 불확실합니다. 중복 방지를 위해 재전송 전에 장부를 확인합니다.','LEDGER_RECONCILE_REQUIRED',502);
+      }
+    }
+    const warning=await completePurchaseReport(client,receipt,items);
+    res.json({success:true,data:{receiptId:id,warning},message:'장부 기록 완료'});
+  } catch(err) {
+    if(transaction) await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    try { if(locked) await client.query('SELECT pg_advisory_unlock($1)',[407301]); }
+    finally { client.release(); }
+  }
+}
+
 async function confirmReceipt(req, res) {
   const { id } = req.params;
 
@@ -257,6 +366,7 @@ async function confirmReceipt(req, res) {
   if (!receipt) {
     return res.status(404).json({ success: false, error: '해당 영수증을 찾을 수 없습니다', code: 'NOT_FOUND' });
   }
+  if (receipt.doc_type === 'purchase') return confirmPurchase(req,res);
   // Double-tap / client retry must not append the same rows to the ledger twice.
   if (receipt.sheet_synced) {
     return res.json({ success: true, data: { receiptId: id }, message: '이미 시트에 반영된 건입니다' });
@@ -323,20 +433,28 @@ async function listReceipts(req, res) {
     params
   );
 
-  res.json({ success: true, data: rows, message: 'OK' });
+  res.json({ success: true, data: rows.map(r=>({...r,report_pending:reportingEnabled() && r.doc_type==='purchase' && Boolean(r.purchase_reviewed_at) && !r.report_synced_at})), message: 'OK' });
 }
 
 async function getReceiptImage(req, res) {
   const { id } = req.params;
 
   const { rows: [receipt] } = await pool.query(
-    'SELECT image_url FROM receipts WHERE id = $1 AND is_deleted = FALSE',
+    'SELECT image_url, drive_file_id FROM receipts WHERE id = $1 AND is_deleted = FALSE',
     [id]
   );
   if (!receipt) {
     return res.status(404).json({ success: false, error: 'Receipt not found', code: 'NOT_FOUND' });
   }
 
+  if(receipt.drive_file_id) {
+    try {
+      const archived=await readArchivedImage(receipt.drive_file_id);
+      res.set('Content-Type',archived.headers['content-type']||'application/octet-stream');
+      archived.data.on('error',err=>res.destroy(err));
+      return archived.data.pipe(res);
+    } catch(err) { console.warn('Drive image unavailable:',err.message); }
+  }
   res.sendFile(receipt.image_url);
 }
 
