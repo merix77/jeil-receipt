@@ -11,3 +11,6 @@ ALTER TABLE receipts ADD COLUMN IF NOT EXISTS report_synced_at TIMESTAMP;
 ALTER TABLE receipts ADD COLUMN IF NOT EXISTS archive_error TEXT;
 ALTER TABLE receipts ADD COLUMN IF NOT EXISTS ledger_write_started_at TIMESTAMP;
 CREATE INDEX IF NOT EXISTS idx_receipt_items_trade_date ON receipt_items (trade_date);
+
+-- Unreadable draft dates remain NULL; confirmation validates a real date.
+ALTER TABLE receipt_items ALTER COLUMN trade_date DROP NOT NULL;
