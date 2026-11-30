@@ -46,18 +46,18 @@ async function run(port){
     const crypto=require('node:crypto');
     for(const name of names){
       const v=process.env[name]||'';
-      log('Credential diagnostic '+name+' present='+Boolean(v)+' length='+v.length+' whitespace='+(/\s/.test(v))+' quotes='+(/^["']|["']$/.test(v))+' fingerprint='+crypto.createHash('sha256').update(v).digest('hex').slice(0,12));
+      log('Credential diagnostic '+name+' present='+Boolean(v)+' length='+v.length+' whitespace='+(/\s/.test(v))+' quotes='+(/^["']|["']$/.test(v))+' edgeWhitespace='+(v!==v.trim()));
     }
     try {
-      const body=new URLSearchParams({client_id:process.env.GOOGLE_DRIVE_CLIENT_ID||'',client_secret:process.env.GOOGLE_DRIVE_CLIENT_SECRET||'',refresh_token:process.env.GOOGLE_DRIVE_REFRESH_TOKEN||'',grant_type:'refresh_token'});
+      const body=new URLSearchParams({client_id:(process.env.GOOGLE_DRIVE_CLIENT_ID||'').trim(),client_secret:(process.env.GOOGLE_DRIVE_CLIENT_SECRET||'').trim(),refresh_token:(process.env.GOOGLE_DRIVE_REFRESH_TOKEN||'').trim(),grant_type:'refresh_token'});
       const response=await fetch('https://oauth2.googleapis.com/token',{method:'POST',body,signal:AbortSignal.timeout(20000)});
       const data=await response.json();
       log('Direct token exchange status='+response.status+' result='+(data.access_token?'SUCCESS':String(data.error||'UNKNOWN').replace(/[^a-zA-Z_]/g,'')));
     }catch(e){log('Direct token exchange transport error');}
     try{
       const {google}=require('googleapis');
-      const auth=new google.auth.OAuth2(process.env.GOOGLE_DRIVE_CLIENT_ID,process.env.GOOGLE_DRIVE_CLIENT_SECRET);
-      auth.setCredentials({refresh_token:process.env.GOOGLE_DRIVE_REFRESH_TOKEN});
+      const auth=new google.auth.OAuth2((process.env.GOOGLE_DRIVE_CLIENT_ID||'').trim(),(process.env.GOOGLE_DRIVE_CLIENT_SECRET||'').trim());
+      auth.setCredentials({refresh_token:(process.env.GOOGLE_DRIVE_REFRESH_TOKEN||'').trim()});
       const token=await auth.getAccessToken();assert.ok(token.token);
       log('PASS Google Drive OAuth refresh');
     }catch(e){log('FAIL Google Drive OAuth '+(e.response?.data?.error||e.code||'unknown'));return;}
