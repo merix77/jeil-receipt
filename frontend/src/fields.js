@@ -1,7 +1,7 @@
 // 항목 필드의 단일 정의 — 확인 화면과 조회 화면이 함께 사용
 const PURCHASE_FIELDS = [
   { key: 'trade_date', label: '거래년월일' },
-  { key: 'meat_type', label: '축종' },
+  { key: 'meat_type', label: '축종(선택)' },
   { key: 'weight_kg', label: '물량(kg)' },
   { key: 'origin', label: '원산지' },
   { key: 'cut_name', label: '부위명칭' },
