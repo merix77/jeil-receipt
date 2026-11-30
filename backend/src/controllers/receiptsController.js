@@ -286,7 +286,6 @@ const reportingEnabled=()=>process.env.PURCHASE_REPORT_ENABLED==='1';
 async function completePurchaseReport(client,receipt,items) {
   // No permanent photo storage for new purchases. Keep only the extracted values.
   // Existing historic Drive files are not deleted or modified.
-  if(receipt.purchase_reviewed_at)await fs.unlink(receipt.image_url).catch(()=>{});
   if(!reportingEnabled()||receipt.report_synced_at)return null;
   try {
     await syncPurchaseReport({...receipt,drive_file_id:null},items);
@@ -371,6 +370,7 @@ async function confirmPurchase(req,res) {
         await client.query('UPDATE receipts SET sheet_synced=TRUE,sheet_synced_at=NOW(),sync_error=NULL WHERE id=$1',[id]);
         await client.query('COMMIT'); transaction=false;
         const warning=await completePurchaseReport(client,receipt,items);
+        await fs.unlink(receipt.image_url).catch(()=>{});
         return res.json({success:true,data:{receiptId:id,warning,existingLedger:true},message:'기존 매입장부에 이미 기록되어 매입단가 관리에만 반영했습니다.'});
       }
       await client.query('COMMIT'); transaction=false;
@@ -387,6 +387,7 @@ async function confirmPurchase(req,res) {
       }
     }
     const warning=await completePurchaseReport(client,receipt,items);
+    await fs.unlink(receipt.image_url).catch(()=>{});
     res.json({success:true,data:{receiptId:id,warning},message:'장부 기록 완료'});
   } catch(err) {
     if(transaction) await client.query('ROLLBACK');
