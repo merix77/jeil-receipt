@@ -1,5 +1,6 @@
 const sheets=require('../config/google');
 const {fileLink}=require('./driveArchive');
+const {priceKey}=require('../utils/priceKey');
 const TAB='매입원장';
 const HEADERS=['품목ID','거래ID','거래일','월','거래처','원본 상품명','품목','축종','원산지','등급','보관상태','브랜드','중량(kg)','단가(원/kg)','공급가액(원)','가격 검증','원본 사진','이력번호','도축장','품목 비교키'];
 const priceLabels={verified:'검증완료',missing:'미입력',mismatch:'불일치',invalid:'오류'};
@@ -7,7 +8,7 @@ const cellNumber=v=>v==null||v===''?'':Number(v);
 const trim=v=>String(v??'').trim();
 const normOrigin=v=>['국산','국내산','한국','대한민국'].includes(trim(v))?'국내산':trim(v);
 function reportRow(receipt,it) {
-  const key=[it.meat_type,it.cut_name,normOrigin(it.origin),it.grade,it.storage_state,it.brand].map(v=>trim(v)||'미확인').join(' / ');
+  const key=priceKey(it);
   return [Number(it.id),Number(receipt.id),it.trade_date,it.trade_date.slice(0,7),it.supplier,it.raw_product_name,it.cut_name,it.meat_type,normOrigin(it.origin),it.grade,it.storage_state,it.brand,cellNumber(it.weight_kg),cellNumber(it.unit_price_kg),cellNumber(it.line_amount),priceLabels[it.price_status]||'미입력',receipt.drive_file_id?fileLink(receipt.drive_file_id):'',it.trace_number,it.slaughterhouse,key];
 }
 function toCell(v) {
