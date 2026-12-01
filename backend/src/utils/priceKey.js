@@ -7,7 +7,7 @@ function productName(item){
   // Only remove a known legacy brand prefix, never a guessed part of a cut.
   const brand=clean(item.brand).replace(/\(.*?\)/g,'').trim();
   if(brand && name.startsWith(brand+' '))name=name.slice(brand.length).trim();
-  const alias={'삼겹':'삼겹살','삼겹살':'삼겹살','올리멜삼겹':'삼겹살','올리멜삼겹살':'삼겹살','미삼겹':'미삼겹살','미삼겹살':'미삼겹살','미박삼겹':'미삼겹살','미박삼겹살':'미삼겹살','미박삽겹':'미삼겹살','꼬리반골':'꼬리/반골','꼬리/반골':'꼬리/반골','돈지육':'지육','자육':'지육','지육':'지육','도가니':'도가니살','도가니살':'도가니살','도도가나살':'도가니살'};
+  const alias={'삼겹':'삼겹살','삼겹살':'삼겹살','미삼겹':'미삼겹살','미삼겹살':'미삼겹살','미박삼겹':'미삼겹살','미박삼겹살':'미삼겹살'};
   return alias[compact(name)]||name;
 }
 function species(item,name){
