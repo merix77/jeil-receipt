@@ -25,6 +25,10 @@ const cardStyle = {
 export default function HomeScreen({ onExtracted, onOpenHistory, onOpenYield, onOpenCostCalc }) {
   const [todayCount, setTodayCount] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [phase,setPhase]=useState('');
+  const [startedAt,setStartedAt]=useState(null);
+  const [elapsed,setElapsed]=useState(0);
+  useEffect(()=>{if(!loading||startedAt===null)return;const tick=()=>setElapsed(Math.floor((Date.now()-startedAt)/1000));tick();const id=setInterval(tick,500);return()=>clearInterval(id);},[loading,startedAt]);
   const [error, setError] = useState(null);
   const [retryPhoto, setRetryPhoto] = useState(null);
   const [showCamera, setShowCamera] = useState(false);
@@ -45,12 +49,14 @@ export default function HomeScreen({ onExtracted, onOpenHistory, onOpenYield, on
 
   async function uploadFile(file, type, alreadyCompressed = false) {
     setLoading(true);
+    setStartedAt(Date.now());setElapsed(0);setPhase(alreadyCompressed?'서버로 전송 · AI 인식 요청 중':'사진 압축 중');
     setDocType(type);
     setError(null);
     setRetryPhoto(null);
     let compressed;
     try {
       compressed = alreadyCompressed ? file : await compressReceiptImage(file);
+      setPhase('서버로 전송 · AI 인식 요청 중');
       const { receipt, items } = await createReceipt(compressed, type);
       onExtracted(receipt, items);
     } catch (err) {
@@ -58,7 +64,7 @@ export default function HomeScreen({ onExtracted, onOpenHistory, onOpenYield, on
       // Retry only explicit OCR failures: no receipt was inserted in these cases.
       if(compressed && ['OCR_BUSY','OCR_QUOTA_EXCEEDED','OCR_FORMAT','OCR_MODEL_UNAVAILABLE','OCR_FAILED'].includes(err.code)) setRetryPhoto({file:compressed,type});
     } finally {
-      setLoading(false);
+      setLoading(false);setPhase('');
     }
   }
 
@@ -185,6 +191,8 @@ export default function HomeScreen({ onExtracted, onOpenHistory, onOpenYield, on
         🔍 거래내역 조회하기
       </button>
 
+      {loading && <div role="status" aria-live="polite" style={{marginTop:12,padding:12,border:'1px solid var(--hairline)',borderRadius:8}}><strong>{phase}</strong><div style={{marginTop:6,fontSize:13}}>경과 시간 {elapsed}초{elapsed>=25?' · 응답 지연 시 자동으로 대체 모델을 사용합니다.':''}</div></div>}
+
       {error && (
         <div
           style={{
@@ -196,7 +204,7 @@ export default function HomeScreen({ onExtracted, onOpenHistory, onOpenYield, on
             borderRadius: 8,
           }}
         >
-          업로드 실패: {error}
+          {retryPhoto?'AI 인식 실패':'처리 실패'}: {error}
           {retryPhoto && <button className="btn-accent" style={{display:'block',width:'100%',marginTop:10,padding:'10px'}} disabled={loading} onClick={()=>uploadFile(retryPhoto.file,retryPhoto.type,true)}>같은 사진 다시 인식</button>}
         </div>
       )}
