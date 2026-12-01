@@ -35,16 +35,18 @@ function preflight(source,db){
   const byId=new Map(db.map(v=>[Number(v.id),v]));
   const expected=new Set(source.map(v=>v.id));
   assert(db.filter(v=>!v.is_deleted&&!v.receipt_deleted&&!expected.has(Number(v.id))).length===0,'unlisted active items in matched receipts');
-  let numericMismatch=0,identityMismatch=0,flagMismatch=0;
+  let identityMismatch=0,flagMismatch=0; const pending=[];
   for(const v of source){
     const row=byId.get(v.id);
     if(!row||Number(row.receipt_id)!==v.receipt||row.doc_type!=='purchase'){identityMismatch++;continue;}
     const date=str(row.trade_date);
     if(date!==v.date&&!(date.startsWith('2006-')&&'2026'+date.slice(4)===v.date))identityMismatch++;
-    if(!equalNum(row.weight_kg,v.weight)||!equalNum(row.unit_price_kg,v.unit)||!equalNum(row.line_amount,v.amount))numericMismatch++;
+    if(!equalNum(row.weight_kg,v.weight)||!equalNum(row.unit_price_kg,v.unit)||!equalNum(row.line_amount,v.amount))pending.push({source:v,original:row});
     if(row.is_deleted||row.receipt_deleted||!row.sheet_synced)flagMismatch++;
   }
-  assert(!identityMismatch&&!numericMismatch&&!flagMismatch,`preflight blocked: identity=${identityMismatch}, numeric=${numericMismatch}, state=${flagMismatch}`);
+  assert(!identityMismatch&&!flagMismatch,`preflight blocked: identity=${identityMismatch}, state=${flagMismatch}`);
+  assert(pending.length<=1&&pending.every(x=>x.source.status!=='중복제외'),'unexpected numeric discrepancies');
+  return pending;
 }
 async function applyCleanup(){
   if(process.env.JEIL_ENV!=='production'||process.env.PURCHASE_REPORT_ENABLED!=='1')return;
@@ -62,13 +64,15 @@ async function applyCleanup(){
     const src=snapshot(response.data.values||[]);
     const ids=[...new Set(src.map(v=>v.receipt))];
     const {rows:db}=await client.query(`SELECT ri.*,r.doc_type,r.is_deleted AS receipt_deleted,r.sheet_synced FROM receipt_items ri JOIN receipts r ON r.id=ri.receipt_id WHERE ri.receipt_id=ANY($1::int[]) FOR UPDATE OF ri,r`,[ids]);
-    preflight(src,db);
+    const pending=preflight(src,db);
+    const pendingIds=new Set(pending.map(x=>x.source.id));
     await client.query('CREATE TABLE IF NOT EXISTS purchase_cleanup_item_backup (run_key TEXT NOT NULL, item_id INTEGER NOT NULL, original JSONB NOT NULL, PRIMARY KEY(run_key,item_id))');
     await client.query('CREATE TABLE IF NOT EXISTS purchase_cleanup_receipt_backup (run_key TEXT NOT NULL, receipt_id INTEGER NOT NULL, original JSONB NOT NULL, PRIMARY KEY(run_key,receipt_id))');
     await client.query('INSERT INTO purchase_cleanup_item_backup SELECT $1,id,to_jsonb(receipt_items) FROM receipt_items WHERE id=ANY($2::int[])',[RUN,src.map(v=>v.id)]);
     await client.query('INSERT INTO purchase_cleanup_receipt_backup SELECT $1,id,to_jsonb(receipts) FROM receipts WHERE id=ANY($2::int[])',[RUN,ids]);
     let kept=0,excluded=0;
     for(const v of src){
+      if(pendingIds.has(v.id))continue;
       if(v.status==='중복제외'){
         const r=await client.query('UPDATE receipt_items SET is_deleted=TRUE,updated_at=NOW() WHERE id=$1 AND receipt_id=$2 AND NOT is_deleted',[v.id,v.receipt]);
         assert(r.rowCount===1,'duplicate update count');excluded++;
@@ -78,19 +82,37 @@ async function applyCleanup(){
       }
     }
     const removed=await client.query('UPDATE receipts SET is_deleted=TRUE,updated_at=NOW() WHERE id=ANY($1::int[]) AND NOT is_deleted',[[50,70]]);
-    assert(removed.rowCount===2&&kept===211&&excluded===14,'final count mismatch');
+    assert(removed.rowCount===2&&kept===211-pending.length&&excluded===14,'final count mismatch');
     const verify=await client.query('SELECT id,receipt_id,trade_date,cut_name,meat_type,origin,supplier,trace_number,weight_kg,unit_price_kg,line_amount,price_status,is_deleted FROM receipt_items WHERE id=ANY($1::int[])',[src.map(v=>v.id)]);
     assert(verify.rowCount===225,'verification count mismatch');
     const checks=new Map(verify.rows.map(v=>[Number(v.id),v]));
     for(const x of src){
       const v=checks.get(x.id);
+      if(pendingIds.has(x.id)){
+        const old=pending.find(z=>z.source.id===x.id).original;
+        assert(v&&!v.is_deleted&&equalNum(v.weight_kg,old.weight_kg)&&equalNum(v.unit_price_kg,old.unit_price_kg)&&equalNum(v.line_amount,old.line_amount),'pending row altered');continue;
+      }
       assert(v&&equalNum(v.weight_kg,x.weight)&&equalNum(v.unit_price_kg,x.unit)&&equalNum(v.line_amount,x.amount),'numeric verification failed');
       if(x.status==='중복제외')assert(v.is_deleted,'duplicate verification failed');
       else assert(!v.is_deleted&&str(v.trade_date)===x.date&&str(v.cut_name)===x.name&&str(v.meat_type)===x.species&&str(v.origin)===x.origin&&str(v.supplier)===x.supplier&&str(v.trace_number)===x.trace&&str(v.price_status)===(x.status==='총액확정'?'missing':'verified'),'classification verification failed');
     }
+    await client.query('CREATE TABLE IF NOT EXISTS purchase_cleanup_pending (run_key TEXT NOT NULL,item_id INTEGER NOT NULL, report_values JSONB NOT NULL,db_values JSONB NOT NULL,PRIMARY KEY(run_key,item_id))');
+    for(const {source:v,original:o} of pending){
+      await client.query('INSERT INTO purchase_cleanup_pending VALUES($1,$2,$3,$4)',[RUN,v.id,JSON.stringify({weight:v.weight,unit:v.unit,amount:v.amount}),JSON.stringify({weight:o.weight_kg,unit:o.unit_price_kg,amount:o.line_amount})]);
+    }
     await client.query('INSERT INTO purchase_cleanup_audit(run_key,item_count,excluded_count) VALUES($1,$2,$3)',[RUN,kept,excluded]);
     await client.query('COMMIT');
-    console.info('[purchase-cleanup] verified and committed',JSON.stringify({kept,excluded,receipts:ids.length,deletedReceipts:2}));
+    console.info('[purchase-cleanup] verified and committed',JSON.stringify({kept,excluded,pending:pending.length,pendingIds:[...pendingIds],receipts:ids.length,deletedReceipts:2}));
+    // Private diagnostic note; never log financial values publicly.
+    if(pending.length){
+      try{
+        const meta=await sheets.spreadsheets.get({spreadsheetId,fields:'sheets.properties'});
+        const sheetId=meta.data.sheets.find(s=>s.properties.title==='매입원장').properties.sheetId;
+        const requests=pending.map(({source:v,original:o})=>({updateCells:{start:{sheetId,rowIndex:v.id,columnIndex:14},rows:[{values:[{note:'DB 동기화 보류: DB 중량 '+o.weight_kg+' / 단가 '+o.unit_price_kg+' / 금액 '+o.line_amount+' ; 분석원장 중량 '+v.weight+' / 단가 '+v.unit+' / 금액 '+v.amount+' . 수치 원본 확인 전 변경하지 않음.'}]}],fields:'note'}}));
+        await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests}});
+        console.info('[purchase-cleanup] private discrepancy note recorded');
+      }catch(err){console.warn('[purchase-cleanup] discrepancy note not written; retained in DB audit');}
+    }
   }catch(err){
     await client.query('ROLLBACK').catch(()=>{});
     throw err;
