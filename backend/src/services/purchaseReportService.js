@@ -22,7 +22,9 @@ async function syncPurchaseReport(receipt,items) {
   const props=meta.data.sheets.find(s=>s.properties.title===TAB)?.properties;
   if(!props) throw new Error('매입원장 탭이 없습니다.');
   const header=await sheets.spreadsheets.values.get({spreadsheetId,range:"'매입원장'!A1:T1"});
-  if(JSON.stringify(header.data.values?.[0])!==JSON.stringify(HEADERS)) throw new Error('매입원장 열 구성이 일치하지 않습니다.');
+  const actualHeaders=[...(header.data.values?.[0]||[])];
+  if(actualHeaders[6]==='품명')actualHeaders[6]='품목';
+  if(JSON.stringify(actualHeaders)!==JSON.stringify(HEADERS)) throw new Error('매입원장 열 구성이 일치하지 않습니다.');
   const requests=[];
   const maxRow=Math.max(...items.map(it=>Number(it.id)+1));
   if(!Number.isSafeInteger(maxRow)||maxRow<2||maxRow>400000) throw new Error('매입원장 행 번호 범위를 확인해주세요.');
