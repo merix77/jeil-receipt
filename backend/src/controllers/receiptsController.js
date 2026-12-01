@@ -4,6 +4,8 @@ const { extractReceiptItems } = require('../services/ocrService');
 const { appendRows, hasPurchaseMarker, preparePurchaseWrite, reconcilePurchaseLedger } = require('../services/sheetsService');
 const { readArchivedImage } = require('../services/driveArchive');
 const { syncPurchaseReport } = require('../services/purchaseReportService');
+const { normalizePurchase } = require('../utils/priceKey');
+const { supplierAliases } = require('../services/purchaseMaster');
 const { parseDate, kstToday, purchaseFlags, parseMoney, priceStatus, normalizeMoney } = require('../utils/purchaseValidation');
 
 // The OCR prompt tells Gemini to mark unreadable guesses with a trailing "?".
@@ -112,12 +114,17 @@ async function createReceipt(req, res) {
     });
   }
 
+  let suppliers={};
+  if(docType==='purchase') {
+    try { suppliers=await supplierAliases(); } catch(err){ await fs.unlink(imageUrl).catch(()=>{});return res.status(503).json({success:false,error:'품목관리 기준표 연결을 확인해주세요.',code:'MASTER_UNAVAILABLE'}); }
+  }
   const normalized = items.map((item) => {
     const normalized = { ...item, ...normalizeTypedFields(item) };
     if (docType === 'purchase') {
       if(!parseDate(String(item.trade_date??'').replace(/\?$/,'').trim())) normalized.tradeDate=null;
       normalized.uncertainFields = purchaseFlags(item, normalized);
-      normalized.meat_type = /육우/.test(String(item.cut_name??'')+' '+String(item.raw_product_name??'')) ? '육우' : optionalText(item.meat_type);
+      const standard=normalizePurchase(normalized,suppliers);
+      for(const k of ['cut_name','meat_type','origin','supplier'])normalized[k]=standard[k];
       normalized.grade = optionalText(item.grade);
       normalized.slaughterhouse = normalized.raw_product_name = normalized.brand = normalized.storage_state = null;
       normalized.unit_price_kg = normalizeMoney(item.unit_price_kg, 'unit_price_kg', normalized.uncertainFields);
@@ -224,7 +231,9 @@ async function updateReceiptItems(req, res) {
     if (items.length !== existing.length || submitted.size !== actual.size || [...submitted].some(v => !actual.has(v))) {
       throw invalid('품목이 누락되었거나 중복되었습니다. 화면을 다시 열어주세요.');
     }
-    for (const item of items) {
+    const suppliers=purchase?await supplierAliases():{};
+    for (const submittedItem of items) {
+      const item=purchase?normalizePurchase(submittedItem,suppliers):submittedItem;
       const date = parseDate(item.trade_date);
       if (!date) throw invalid('거래년월일을 실제 날짜로 입력해주세요.', 'INVALID_TRADE_DATE');
       if (Object.entries(item).some(([key,v]) => (!purchase || ['trade_date','weight_kg','origin','cut_name','trace_number','supplier','unit_price_kg','line_amount'].includes(key)) && typeof v === 'string' && v.trim().endsWith('?'))) {
@@ -248,7 +257,7 @@ async function updateReceiptItems(req, res) {
           raw_product_name=$11, brand=$12, storage_state=$13, unit_price_kg=$14,
           line_amount=$15, price_status=$16, is_uncertain=FALSE, uncertain_fields=NULL, updated_at=NOW()
          WHERE id=$17 AND receipt_id=$18 AND is_deleted=FALSE RETURNING *`,
-        [date,purchase&&/육우/.test(String(item.cut_name??''))?'육우':optionalText(item.meat_type),w,item.origin,item.cut_name,optionalText(item.grade),purchase?null:optionalText(item.slaughterhouse),
+        [date,optionalText(item.meat_type),w,item.origin,item.cut_name,optionalText(item.grade),purchase?null:optionalText(item.slaughterhouse),
           item.trace_number,item.supplier,item.note,purchase?null:item.raw_product_name,purchase?null:item.brand,purchase?null:item.storage_state,
           u,a,status,item.id,id]
       );
@@ -271,7 +280,7 @@ function purchaseFingerprint(items) {
 async function duplicateConfirmedPurchase(client,id,items) {
   const dates=[...new Set(items.map(it=>it.trade_date))];
   const {rows}=await client.query(
-    `SELECT ri.receipt_id,ri.trade_date,ri.supplier,ri.cut_name,ri.trace_number,ri.weight_kg,r.purchase_reviewed_at,r.report_synced_at
+    `SELECT ri.receipt_id,ri.trade_date,ri.supplier,ri.cut_name,ri.trace_number,ri.weight_kg,ri.unit_price_kg,ri.line_amount,r.purchase_reviewed_at,r.report_synced_at
        FROM receipt_items ri JOIN receipts r ON r.id=ri.receipt_id
        WHERE r.doc_type='purchase' AND r.sheet_synced=TRUE AND NOT r.is_deleted AND NOT ri.is_deleted
          AND r.id<>$1 AND r.id IN (
@@ -283,7 +292,21 @@ async function duplicateConfirmedPurchase(client,id,items) {
     groups.get(row.receipt_id).push(row);
   }
   const fingerprint=purchaseFingerprint(items);
-  return [...groups.values()].filter(group=>purchaseFingerprint(group)===fingerprint).map(group=>group[0]);
+  // Same supplier/date and entire receipt's monetary/weight multiset is a
+  // potential duplicate even if OCR misread a cut name or trace number.
+  // Never remove automatically; stop and preserve the new receipt for review.
+  const financialFingerprint=rows=>{
+    const keys=[];
+    for(const it of rows){
+      const d=parseDate(String(it.trade_date??'')),s=String(it.supplier??'').normalize('NFKC').replace(/\s+/g,'').replace(/^\(주\)|^주식회사/,'');
+      const w=Number(it.weight_kg),u=parseMoney(it.unit_price_kg),a=parseMoney(it.line_amount);
+      if(!d||!s||!Number.isFinite(w)||w<=0||!Number.isFinite(a)||a<=0||u!==null&&(!Number.isFinite(u)||u<=0))return null;
+      keys.push(JSON.stringify([d,s,w,u,a]));
+    }
+    return keys.length?keys.sort().join('\n'):null;
+  };
+  const finance=financialFingerprint(items);
+  return [...groups.values()].filter(group=>purchaseFingerprint(group)===fingerprint||(finance!==null&&financialFingerprint(group)===finance)).map(group=>group[0]);
 }
 
 const reportingEnabled=()=>process.env.PURCHASE_REPORT_ENABLED==='1';
