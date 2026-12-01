@@ -7,7 +7,11 @@ const genAI = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
 // 일시 오류를 재시도하고 한도 또는 장애가 지속되면 대체 모델을 사용한다.
 // GEMINI_MODEL로 우선 모델을 바꿀 수 있음.
-const MODELS = [process.env.GEMINI_MODEL || 'gemini-2.5-flash', process.env.GEMINI_FALLBACK_MODEL || 'gemini-flash-latest'];
+const MODELS = [
+  process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+  process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.1-flash-lite',
+  process.env.GEMINI_LAST_RESORT_MODEL || 'gemini-flash-latest',
+];
 
 // 판매분은 세금계산서를 촬영해 영업자간 거래내역서(판매) 시트에 기록한다.
 // 우리(제일축산)가 공급자이므로 '판매처'는 공급받는자 상호.
