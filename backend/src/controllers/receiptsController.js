@@ -88,12 +88,16 @@ async function createReceipt(req, res) {
 
   const docType = req.body.doc_type === 'sale' ? 'sale' : 'purchase';
   const imageUrl = req.file.path;
+  const startedAt=Date.now();
+  console.info('[OCR timing]',JSON.stringify({phase:'received',docType,bytes:req.file.size}));
 
   // OCR and validation run before any DB write, so failures leave nothing to clean up.
   let items;
   try {
     items = await extractReceiptItems(imageUrl, docType);
+    console.info('[OCR timing]',JSON.stringify({phase:'extracted',elapsed_ms:Date.now()-startedAt,rows:items.length}));
   } catch (err) {
+    console.info('[OCR timing]',JSON.stringify({phase:'failed',elapsed_ms:Date.now()-startedAt,code:err.code||'OCR_FAILED'}));
     // No database row exists: failed OCR uploads can be removed safely.
     await fs.unlink(imageUrl).catch(()=>{});
     return res.status(err.status || 502).json({ success: false, error: err.message, code: err.code || 'OCR_FAILED' });
@@ -174,6 +178,7 @@ async function createReceipt(req, res) {
     client.release();
   }
 
+  console.info('[OCR timing]',JSON.stringify({phase:'review_ready',elapsed_ms:Date.now()-startedAt,rows:insertedItems.length}));
   res.json({ success: true, data: { receipt, items: insertedItems }, message: 'OCR extraction complete' });
 }
 
