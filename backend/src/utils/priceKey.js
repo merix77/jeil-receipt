@@ -99,11 +99,17 @@ function species(it,name=productName(it),o=origin(it.origin)){
   return clean(it.meat_type);
 }
 function normalizePurchase(it,suppliers={}){
-  const cut_name=productName(it);
+  let cut_name=productName(it);
   const knownUS=compact(it.cut_name)==='내쇼날(CH)갈비';
   const o=knownUS?'미국':origin(it.origin);
-  const supplier=clean(it.supplier);
-  return {...it,cut_name,origin:fee(cut_name)?'':o,meat_type:knownUS?'수입우':species(it,cut_name,o),supplier:Object.hasOwn(suppliers,compact(supplier))?suppliers[compact(supplier)]:supplier};
+  const supplierKey=compact(it.supplier);
+  const supplier=Object.hasOwn(suppliers,supplierKey)?suppliers[supplierKey]:clean(it.supplier);
+  const supplierName=compact(supplier).replace(/\(주\)|주식회사/g,'');
+  const meat_type=knownUS?'수입우':species(it,cut_name,o);
+  if(o==='국내산'&&meat_type==='돼지'&&['전일축산','전일축산유통'].includes(supplierName)&&cut_name==='삼겹살'){
+    cut_name='미삼겹살';
+  }
+  return {...it,cut_name,origin:fee(cut_name)?'':o,meat_type,supplier};
 }
 function priceKey(it){const x=normalizePurchase(it);return [x.cut_name||'미확인',x.meat_type||'미확인',x.origin||'미확인'].join(' / ');}
 module.exports={priceKey,productName,species,origin,normalizePurchase,compact,fee};

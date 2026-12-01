@@ -164,5 +164,45 @@ async function resolveApprovedPending(){
     console.info('[purchase-correction] verified and committed',JSON.stringify({itemId:v.id,active:211,excluded:14,pending:0}));
   }catch(err){await client.query('ROLLBACK').catch(()=>{});throw err;}finally{client.release();}
 }
-module.exports={applyCleanup,snapshot,preflight,resolveApprovedPending};
+async function correctApprovedCutNames(){
+  if(process.env.JEIL_ENV!=='production'||process.env.PURCHASE_REPORT_ENABLED!=='1')return;
+  const runKey='purchase_cut_names_20261201';
+  const corrections=[
+    {id:271,receipt:54,name:'미삼겹살'},
+    {id:285,receipt:57,name:'미삼겹살'},
+    {id:286,receipt:57,name:'미전지'},
+    {id:351,receipt:70,name:'미삼겹살'}
+  ];
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock($1)',[LOCK]);
+    if((await client.query('SELECT run_key FROM purchase_cleanup_audit WHERE run_key=$1',[runKey])).rowCount){
+      await client.query('COMMIT');
+      return;
+    }
+    for(const {id,receipt,name} of corrections){
+      const {rows:[row]}=await client.query(
+        `SELECT ri.* FROM receipt_items ri JOIN receipts r ON r.id=ri.receipt_id
+          WHERE ri.id=$1 AND r.id=$2 AND r.doc_type='purchase' FOR UPDATE OF ri`,[id,receipt]);
+      assert(row,'purchase cut correction item missing: '+id);
+      if(id===286)assert(str(row.trade_date)==='2026-10-26'&&num(row.weight_kg)===44.6&&num(row.unit_price_kg)===9000,'purchase cut correction identity mismatch: '+id);
+      if(row.cut_name===name)continue;
+      await client.query(
+        'INSERT INTO purchase_cleanup_item_backup(run_key,item_id,original) VALUES($1,$2,$3)',
+        [runKey,id,JSON.stringify(row)]);
+      await client.query('UPDATE receipt_items SET cut_name=$1,updated_at=NOW() WHERE id=$2',[name,id]);
+    }
+    await client.query('INSERT INTO purchase_cleanup_audit(run_key,item_count,excluded_count) VALUES($1,$2,0)',[runKey,corrections.length]);
+    await client.query('COMMIT');
+    console.info('[purchase-cut-correction] committed',corrections.length);
+  }catch(err){
+    await client.query('ROLLBACK');
+    throw err;
+  }finally{
+    client.release();
+  }
+}
+
+module.exports={applyCleanup,snapshot,preflight,resolveApprovedPending,correctApprovedCutNames};
 
