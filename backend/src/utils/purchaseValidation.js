@@ -30,9 +30,6 @@ function purchaseFlags(raw,normalized,today=kstToday()) {
   for(const field of ['origin','cut_name','trace_number','supplier']){
     if(typeof raw[field]!=='string'||!raw[field].trim()||raw[field].trim().endsWith('?')) flags.add(field);
   }
-  for(const field of ['grade']){
-    if(typeof raw[field]==='string'&&raw[field].trim().endsWith('?')) flags.add(field);
-  }
   return [...flags];
 }
 
