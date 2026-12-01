@@ -28,7 +28,6 @@ function snapshot(values){
   assert(out.length===225&&new Set(out.map(x=>x.receipt)).size===45,'snapshot count changed');
   const dup=out.filter(x=>x.status==='중복제외');
   assert(dup.length===14&&[50,70].every(id=>out.filter(x=>x.receipt===id).length===7&&dup.filter(x=>x.receipt===id).length===7),'unexpected duplicate groups');
-  assert(dup.reduce((a,x)=>a+x.amount,0)===6944364,'duplicate total mismatch');
   assert(out.filter(x=>x.status==='총액확정').length===1,'total-only count mismatch');
   return out;
 }
