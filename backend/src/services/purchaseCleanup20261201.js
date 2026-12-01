@@ -118,4 +118,51 @@ async function applyCleanup(){
     throw err;
   }finally{client.release();}
 }
-module.exports={applyCleanup,snapshot,preflight};
+
+// Finish the explicitly user-approved pending correction using the protected report.
+// The original mismatch and the first cleanup backup remain intact.
+async function resolveApprovedPending(){
+  if(process.env.JEIL_ENV!=='production'||process.env.PURCHASE_REPORT_ENABLED!=='1')return;
+  const spreadsheetId=process.env.SHEET_ID_PURCHASE_REPORT;
+  assert(spreadsheetId&&spreadsheetId!==process.env.SHEET_ID_PURCHASE,'report setup invalid');
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock($1)',[LOCK]);
+    await client.query('CREATE TABLE IF NOT EXISTS purchase_cleanup_resolution (run_key TEXT NOT NULL,item_id INTEGER NOT NULL,original JSONB NOT NULL,corrected JSONB NOT NULL,resolved_at TIMESTAMPTZ DEFAULT NOW(),PRIMARY KEY(run_key,item_id))');
+    const already=await client.query('SELECT item_id FROM purchase_cleanup_resolution WHERE run_key=$1 AND item_id=$2',[RUN,231]);
+    if(already.rowCount){await client.query('COMMIT');console.info('[purchase-correction] already applied');return;}
+    const audit=(await client.query('SELECT item_count,excluded_count FROM purchase_cleanup_audit WHERE run_key=$1 FOR UPDATE',[RUN])).rows[0];
+    assert(audit&&audit.item_count===210&&audit.excluded_count===14,'initial cleanup state mismatch');
+    const pending=(await client.query('SELECT db_values FROM purchase_cleanup_pending WHERE run_key=$1 AND item_id=$2 FOR UPDATE',[RUN,231])).rows[0];
+    assert(pending,'pending record missing');
+    const response=await sheets.spreadsheets.values.get({spreadsheetId,range:"'매입원장'!A2:T440",valueRenderOption:'UNFORMATTED_VALUE'});
+    const src=snapshot(response.data.values||[]);
+    const v=src.find(x=>x.id===231);
+    assert(v&&v.receipt===46&&v.status==='검증완료','approved target identity mismatch');
+    const note=await sheets.spreadsheets.get({spreadsheetId,ranges:["'매입원장'!O232"],includeGridData:true,fields:'sheets(data(rowData(values(note))) )'.replace(/\s+/g,'')});
+    assert((note.data.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.note||'').includes('DB 동기화 승인.'),'explicit approval note missing');
+    const row=(await client.query('SELECT ri.*,r.doc_type,r.is_deleted AS receipt_deleted,r.sheet_synced FROM receipt_items ri JOIN receipts r ON r.id=ri.receipt_id WHERE ri.id=$1 FOR UPDATE OF ri,r',[v.id])).rows[0];
+    const original=pending.db_values;
+    assert(row&&Number(row.receipt_id)===v.receipt&&row.doc_type==='purchase'&&row.sheet_synced&&!row.is_deleted&&!row.receipt_deleted&&str(row.trade_date)===v.date,'target database identity mismatch');
+    assert(equalNum(row.weight_kg,original.weight)&&equalNum(row.unit_price_kg,original.unit)&&equalNum(row.line_amount,original.amount)&&equalNum(row.weight_kg,v.weight),'target changed since pending audit');
+    const updated=await client.query(`UPDATE receipt_items SET cut_name=$1,meat_type=$2,origin=$3,supplier=$4,trace_number=$5,unit_price_kg=$6,line_amount=$7,price_status='verified',updated_at=NOW() WHERE id=$8 AND receipt_id=$9 AND NOT is_deleted RETURNING *`,[v.name,v.species,v.origin,v.supplier,v.trace,v.unit,v.amount,v.id,v.receipt]);
+    assert(updated.rowCount===1,'correction update count');
+    const check=await client.query('SELECT id,receipt_id,trade_date,cut_name,meat_type,origin,supplier,trace_number,weight_kg,unit_price_kg,line_amount,price_status,is_deleted FROM receipt_items WHERE id=ANY($1::int[])',[src.map(x=>x.id)]);
+    assert(check.rowCount===225,'final verification row count');
+    const byId=new Map(check.rows.map(x=>[Number(x.id),x]));
+    for(const x of src){
+      const d=byId.get(x.id);
+      assert(d&&Number(d.receipt_id)===x.receipt&&equalNum(d.weight_kg,x.weight)&&equalNum(d.unit_price_kg,x.unit)&&equalNum(d.line_amount,x.amount),'final numeric verification failed');
+      if(x.status==='중복제외')assert(d.is_deleted,'duplicate unexpectedly active');
+      else assert(!d.is_deleted&&str(d.trade_date)===x.date&&str(d.cut_name)===x.name&&str(d.meat_type)===x.species&&str(d.origin)===x.origin&&str(d.supplier)===x.supplier&&str(d.trace_number)===x.trace&&str(d.price_status)===(x.status==='총액확정'?'missing':'verified'),'final classification verification failed');
+    }
+    await client.query('INSERT INTO purchase_cleanup_resolution(run_key,item_id,original,corrected) VALUES($1,$2,$3,$4)',[RUN,v.id,JSON.stringify(row),JSON.stringify(updated.rows[0])]);
+    const changed=await client.query('UPDATE purchase_cleanup_audit SET item_count=211 WHERE run_key=$1 AND item_count=210 AND excluded_count=14',[RUN]);
+    assert(changed.rowCount===1,'audit update count');
+    await client.query('COMMIT');
+    console.info('[purchase-correction] verified and committed',JSON.stringify({itemId:v.id,active:211,excluded:14,pending:0}));
+  }catch(err){await client.query('ROLLBACK').catch(()=>{});throw err;}finally{client.release();}
+}
+module.exports={applyCleanup,snapshot,preflight,resolveApprovedPending};
+
