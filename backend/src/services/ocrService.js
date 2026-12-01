@@ -109,7 +109,9 @@ async function extractReceiptItems(imagePath, docType = 'purchase') {
   try {
     return await recognizeWithFallback({
       models:MODELS,
-      generate:model=>genAI.models.generateContent({model,...request}),
+      timeoutMs:25000,
+      maxAttempts:1,
+      generate:(model,signal)=>genAI.models.generateContent({model,...request,config:{...request.config,abortSignal:signal,...(/^gemini-3\.(5|1)-flash-lite$/.test(model)?{thinkingConfig:{thinkingLevel:'MINIMAL'}}:{})}}),
       log:info=>console.info('[OCR]',JSON.stringify(info))
     });
   } catch(err) {
