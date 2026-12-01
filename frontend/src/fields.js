@@ -4,7 +4,7 @@ const PURCHASE_FIELDS = [
   { key: 'meat_type', label: '축종(선택)' },
   { key: 'weight_kg', label: '물량(kg)' },
   { key: 'origin', label: '원산지' },
-  { key: 'cut_name', label: '품명(부위명칭)' },
+  { key: 'cut_name', label: '품명' },
   { key: 'grade', label: '등급(선택)' },
   { key: 'trace_number', label: '이력번호' },
   { key: 'supplier', label: '매입처' },
