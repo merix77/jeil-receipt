@@ -4,7 +4,7 @@ const { extractReceiptItems } = require('../services/ocrService');
 const { appendRows, hasPurchaseMarker, preparePurchaseWrite, reconcilePurchaseLedger } = require('../services/sheetsService');
 const { readArchivedImage } = require('../services/driveArchive');
 const { syncPurchaseReport } = require('../services/purchaseReportService');
-const { normalizePurchase, fee } = require('../utils/priceKey');
+const { normalizePurchase } = require('../utils/priceKey');
 const { supplierAliases } = require('../services/purchaseMaster');
 const { parseDate, kstToday, purchaseFlags, parseMoney, priceStatus, normalizeMoney } = require('../utils/purchaseValidation');
 
@@ -280,7 +280,7 @@ function purchaseFingerprint(items) {
 async function duplicateConfirmedPurchase(client,id,items) {
   const dates=[...new Set(items.map(it=>it.trade_date))];
   const {rows}=await client.query(
-    `SELECT ri.receipt_id,ri.trade_date,ri.supplier,ri.cut_name,ri.trace_number,ri.weight_kg,r.purchase_reviewed_at,r.report_synced_at
+    `SELECT ri.receipt_id,ri.trade_date,ri.supplier,ri.cut_name,ri.trace_number,ri.weight_kg,ri.unit_price_kg,ri.line_amount,r.purchase_reviewed_at,r.report_synced_at
        FROM receipt_items ri JOIN receipts r ON r.id=ri.receipt_id
        WHERE r.doc_type='purchase' AND r.sheet_synced=TRUE AND NOT r.is_deleted AND NOT ri.is_deleted
          AND r.id<>$1 AND r.id IN (
@@ -292,7 +292,21 @@ async function duplicateConfirmedPurchase(client,id,items) {
     groups.get(row.receipt_id).push(row);
   }
   const fingerprint=purchaseFingerprint(items);
-  return [...groups.values()].filter(group=>purchaseFingerprint(group)===fingerprint).map(group=>group[0]);
+  // Same supplier/date and entire receipt's monetary/weight multiset is a
+  // potential duplicate even if OCR misread a cut name or trace number.
+  // Never remove automatically; stop and preserve the new receipt for review.
+  const financialFingerprint=rows=>{
+    const keys=[];
+    for(const it of rows){
+      const d=parseDate(String(it.trade_date??'')),s=String(it.supplier??'').normalize('NFKC').replace(/\s+/g,'').replace(/^\(주\)|^주식회사/,'');
+      const w=Number(it.weight_kg),u=parseMoney(it.unit_price_kg),a=parseMoney(it.line_amount);
+      if(!d||!s||!Number.isFinite(w)||w<=0||!Number.isFinite(a)||a<=0||u!==null&&(!Number.isFinite(u)||u<=0))return null;
+      keys.push(JSON.stringify([d,s,w,u,a]));
+    }
+    return keys.length?keys.sort().join('\n'):null;
+  };
+  const finance=financialFingerprint(items);
+  return [...groups.values()].filter(group=>purchaseFingerprint(group)===fingerprint||(finance!==null&&financialFingerprint(group)===finance)).map(group=>group[0]);
 }
 
 const reportingEnabled=()=>process.env.PURCHASE_REPORT_ENABLED==='1';
