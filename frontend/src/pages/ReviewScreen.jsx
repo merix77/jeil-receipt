@@ -10,6 +10,7 @@ export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
 
   const purchase = receipt.doc_type === 'purchase';
   const [reviewed, setReviewed] = useState(false);
+  const [warningsChecked,setWarningsChecked]=useState(false);
   const [imageUrl, setImageUrl] = useState(null);
   const [imageError, setImageError] = useState(false);
   useEffect(() => {
@@ -27,7 +28,17 @@ export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
     return !(w>0 && u>0 && a>0 && Math.abs(Math.round(w*u)-a)<=1);
   }).length : 0;
 
+  const warningRows = purchase ? items.map((it,i)=>{
+    const warnings=[];const date=String(it.trade_date??'').slice(0,10);const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());const days=(Date.parse(today)-Date.parse(date))/86400000;
+    if(!Number.isFinite(days)||days<0||days>90)warnings.push('거래일자 재확인: '+(date||'미입력'));
+    const type=String(it.meat_type??'').replace(/\s/g,'');const name=String(it.cut_name??'').replace(/\s/g,'');
+    if(/돼지|돈육|수입돈/.test(type)&&/삼겹양지|볼라전각|블라전각|우족|알목심/.test(name))warnings.push('품명과 축종이 일치하는지 확인');
+    if(/^\d+(?:\.\d+)?$/.test(String(it.origin??'').trim()))warnings.push('원산지가 숫자로 인식됨');
+    return {i,warnings};
+  }).filter(v=>v.warnings.length):[];
+
   function updateItem(index, updated) {
+    setWarningsChecked(false);
     setReviewed(false);
     setItems((prev) => prev.map((it, i) => (i === index ? updated : it)));
   }
@@ -43,6 +54,9 @@ export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
       return;
     }
 
+    if (purchase && warningRows.length && !warningsChecked) {
+      setError('날짜·축종·원산지 경고를 원본과 대조해주세요.');return;
+    }
     if (purchase && !reviewed) {
       setError('원본 사진과 대조했다는 확인을 먼저 해주세요.');
       return;
@@ -78,6 +92,7 @@ export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
           <p style={{fontSize:13, color:mismatches?'var(--warn)':'var(--primary)'}}>품목 {items.length}건 · 단가/금액 확인 필요 {mismatches}건. 단가가 없거나 중량×단가와 금액이 맞지 않는 행은 단가 통계에서 제외됩니다.</p>
         </div>
       )}
+      {warningRows.length>0 && <div style={{border:'2px solid var(--warn)',padding:12,borderRadius:8,marginBottom:12,color:'var(--warn)'}}><strong>원본 재확인 필요</strong>{warningRows.map(({i,warnings})=><p key={i} style={{fontSize:13,margin:'6px 0'}}>{i+1}번 {items[i].cut_name}: {warnings.join(' / ')}</p>)}<label style={{display:'flex',gap:8,alignItems:'center',fontSize:13}}><input type="checkbox" checked={warningsChecked} onChange={e=>setWarningsChecked(e.target.checked)}/>경고 항목을 원본과 다시 대조했습니다.</label></div>}
       {items.map((item, i) => (
         <ReceiptItemRow
           key={item.id}
