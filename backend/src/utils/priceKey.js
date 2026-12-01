@@ -109,6 +109,9 @@ function normalizePurchase(it,suppliers={}){
   if(o==='국내산'&&meat_type==='돼지'&&['전일축산','전일축산유통'].includes(supplierName)&&cut_name==='삼겹살'){
     cut_name='미삼겹살';
   }
+  if(o==='캐나다'&&meat_type==='수입돼지'&&supplierName==='동원홈푸드'&&cut_name==='삼겹살'){
+    cut_name='수입냉장삼겹';
+  }
   return {...it,cut_name,origin:fee(cut_name)?'':o,meat_type,supplier};
 }
 function priceKey(it){const x=normalizePurchase(it);return [x.cut_name||'미확인',x.meat_type||'미확인',x.origin||'미확인'].join(' / ');}

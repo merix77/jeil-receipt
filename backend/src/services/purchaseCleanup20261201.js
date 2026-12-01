@@ -165,14 +165,20 @@ async function resolveApprovedPending(){
   }catch(err){await client.query('ROLLBACK').catch(()=>{});throw err;}finally{client.release();}
 }
 async function correctApprovedCutNames(){
-  if(process.env.JEIL_ENV!=='production'||process.env.PURCHASE_REPORT_ENABLED!=='1')return;
-  const runKey='purchase_cut_names_20261201';
-  const corrections=[
+  await applyCutCorrections('purchase_cut_names_20261201', [
     {id:271,receipt:54,name:'미삼겹살'},
     {id:285,receipt:57,name:'미삼겹살'},
     {id:286,receipt:57,name:'미전지'},
     {id:351,receipt:70,name:'미삼겹살'}
-  ];
+  ]);
+  await applyCutCorrections('purchase_canadian_belly_20261201', [
+    {id:235,receipt:47,name:'수입냉장삼겹'},
+    {id:236,receipt:47,name:'수입냉장삼겹'}
+  ]);
+}
+
+async function applyCutCorrections(runKey,corrections){
+  if(process.env.JEIL_ENV!=='production'||process.env.PURCHASE_REPORT_ENABLED!=='1')return;
   const client=await pool.connect();
   try{
     await client.query('BEGIN');
@@ -187,6 +193,9 @@ async function correctApprovedCutNames(){
           WHERE ri.id=$1 AND r.id=$2 AND r.doc_type='purchase' FOR UPDATE OF ri`,[id,receipt]);
       assert(row,'purchase cut correction item missing: '+id);
       if(id===286)assert(str(row.trade_date)==='2026-10-26'&&num(row.weight_kg)===44.6&&num(row.unit_price_kg)===9000,'purchase cut correction identity mismatch: '+id);
+      if(runKey==='purchase_canadian_belly_20261201'){
+        assert(str(row.trade_date)==='2026-11-19'&&str(row.supplier)==='동원홈푸드'&&str(row.origin)==='캐나다','Canadian belly correction identity mismatch: '+id);
+      }
       if(row.cut_name===name)continue;
       await client.query(
         'INSERT INTO purchase_cleanup_item_backup(run_key,item_id,original) VALUES($1,$2,$3)',
