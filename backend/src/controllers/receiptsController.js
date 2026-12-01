@@ -4,7 +4,6 @@ const { extractReceiptItems } = require('../services/ocrService');
 const { appendRows, hasPurchaseMarker, preparePurchaseWrite, reconcilePurchaseLedger } = require('../services/sheetsService');
 const { readArchivedImage } = require('../services/driveArchive');
 const { syncPurchaseReport } = require('../services/purchaseReportService');
-const { productName } = require('../utils/priceKey');
 const { parseDate, kstToday, purchaseFlags, parseMoney, priceStatus, normalizeMoney } = require('../utils/purchaseValidation');
 
 // The OCR prompt tells Gemini to mark unreadable guesses with a trailing "?".
@@ -116,7 +115,6 @@ async function createReceipt(req, res) {
       normalized.uncertainFields = purchaseFlags(item, normalized);
       normalized.meat_type = /육우/.test(String(item.cut_name??'')+' '+String(item.raw_product_name??'')) ? '육우' : optionalText(item.meat_type);
       normalized.grade = optionalText(item.grade);
-      normalized.cut_name = productName(item);
       normalized.slaughterhouse = normalized.raw_product_name = normalized.brand = normalized.storage_state = null;
       normalized.unit_price_kg = normalizeMoney(item.unit_price_kg, 'unit_price_kg', normalized.uncertainFields);
       normalized.line_amount = normalizeMoney(item.line_amount, 'line_amount', normalized.uncertainFields);
@@ -245,7 +243,7 @@ async function updateReceiptItems(req, res) {
           raw_product_name=$11, brand=$12, storage_state=$13, unit_price_kg=$14,
           line_amount=$15, price_status=$16, is_uncertain=FALSE, uncertain_fields=NULL, updated_at=NOW()
          WHERE id=$17 AND receipt_id=$18 AND is_deleted=FALSE RETURNING *`,
-        [date,purchase&&/육우/.test(String(item.cut_name??''))?'육우':optionalText(item.meat_type),w,item.origin,purchase?productName(item):item.cut_name,optionalText(item.grade),purchase?null:optionalText(item.slaughterhouse),
+        [date,purchase&&/육우/.test(String(item.cut_name??''))?'육우':optionalText(item.meat_type),w,item.origin,item.cut_name,optionalText(item.grade),purchase?null:optionalText(item.slaughterhouse),
           item.trace_number,item.supplier,item.note,purchase?null:item.raw_product_name,purchase?null:item.brand,purchase?null:item.storage_state,
           u,a,status,item.id,id]
       );
