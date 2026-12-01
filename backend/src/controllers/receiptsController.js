@@ -113,10 +113,9 @@ async function createReceipt(req, res) {
     if (docType === 'purchase') {
       if(!parseDate(String(item.trade_date??'').replace(/\?$/,'').trim())) normalized.tradeDate=null;
       normalized.uncertainFields = purchaseFlags(item, normalized);
-      // Preserve the source, and warn on inferred cut names not visibly present in it.
-      const compact = (v) => String(v ?? '').replace(/[\s?]/g, '');
-      if (!compact(item.raw_product_name)) normalized.uncertainFields.push('raw_product_name');
-      else if (!compact(item.raw_product_name).includes(compact(item.cut_name))) normalized.uncertainFields.push('cut_name');
+      normalized.meat_type = /육우/.test(String(item.cut_name??'')+' '+String(item.raw_product_name??'')) ? '육우' : optionalText(item.meat_type);
+      normalized.grade = optionalText(item.grade);
+      normalized.slaughterhouse = normalized.raw_product_name = normalized.brand = normalized.storage_state = null;
       normalized.unit_price_kg = normalizeMoney(item.unit_price_kg, 'unit_price_kg', normalized.uncertainFields);
       normalized.line_amount = normalizeMoney(item.line_amount, 'line_amount', normalized.uncertainFields);
       normalized.price_status = priceStatus(normalized.weight, normalized.unit_price_kg, normalized.line_amount);
@@ -223,7 +222,7 @@ async function updateReceiptItems(req, res) {
     for (const item of items) {
       const date = parseDate(item.trade_date);
       if (!date) throw invalid('거래년월일을 실제 날짜로 입력해주세요.', 'INVALID_TRADE_DATE');
-      if (Object.entries(item).some(([key,v]) => key !== 'raw_product_name' && key !== 'slaughterhouse' && key !== 'meat_type' && typeof v === 'string' && v.trim().endsWith('?'))) {
+      if (Object.entries(item).some(([key,v]) => (!purchase || ['trade_date','weight_kg','origin','cut_name','trace_number','supplier','unit_price_kg','line_amount'].includes(key)) && typeof v === 'string' && v.trim().endsWith('?'))) {
         throw invalid('물음표가 남아 있는 항목을 원본과 대조해주세요.', 'REVIEW_REQUIRED');
       }
       const w = item.weight_kg == null || String(item.weight_kg).trim() === '' ? null : Number(item.weight_kg);
@@ -244,8 +243,8 @@ async function updateReceiptItems(req, res) {
           raw_product_name=$11, brand=$12, storage_state=$13, unit_price_kg=$14,
           line_amount=$15, price_status=$16, is_uncertain=FALSE, uncertain_fields=NULL, updated_at=NOW()
          WHERE id=$17 AND receipt_id=$18 AND is_deleted=FALSE RETURNING *`,
-        [date,optionalText(item.meat_type),w,item.origin,item.cut_name,item.grade,optionalText(item.slaughterhouse),
-          item.trace_number,item.supplier,item.note,item.raw_product_name,item.brand,item.storage_state,
+        [date,purchase&&/육우/.test(String(item.cut_name??''))?'육우':optionalText(item.meat_type),w,item.origin,item.cut_name,optionalText(item.grade),purchase?null:optionalText(item.slaughterhouse),
+          item.trace_number,item.supplier,item.note,purchase?null:item.raw_product_name,purchase?null:item.brand,purchase?null:item.storage_state,
           u,a,status,item.id,id]
       );
       updated.push(row);
