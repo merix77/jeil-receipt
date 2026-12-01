@@ -100,9 +100,10 @@ function species(it,name=productName(it),o=origin(it.origin)){
 }
 function normalizePurchase(it,suppliers={}){
   const cut_name=productName(it);
-  const o=origin(it.origin);
+  const knownUS=compact(it.cut_name)==='내쇼날(CH)갈비';
+  const o=knownUS?'미국':origin(it.origin);
   const supplier=clean(it.supplier);
-  return {...it,cut_name,origin:fee(cut_name)?'':o,meat_type:species(it,cut_name,o),supplier:suppliers[compact(supplier)]||supplier};
+  return {...it,cut_name,origin:fee(cut_name)?'':o,meat_type:knownUS?'수입우':species(it,cut_name,o),supplier:Object.hasOwn(suppliers,compact(supplier))?suppliers[compact(supplier)]:supplier};
 }
 function priceKey(it){const x=normalizePurchase(it);return [x.cut_name||'미확인',x.meat_type||'미확인',x.origin||'미확인'].join(' / ');}
 module.exports={priceKey,productName,species,origin,normalizePurchase,compact,fee};
