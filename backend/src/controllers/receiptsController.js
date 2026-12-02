@@ -5,7 +5,7 @@ const { appendRows, hasPurchaseMarker, preparePurchaseWrite, reconcilePurchaseLe
 const { readArchivedImage } = require('../services/driveArchive');
 const { syncPurchaseReport } = require('../services/purchaseReportService');
 const { normalizePurchase } = require('../utils/priceKey');
-const { supplierAliases } = require('../services/purchaseMaster');
+const { supplierAliases, ruleKey, productRules, saveProductRules } = require('../services/purchaseMaster');
 const { parseDate, kstToday, purchaseFlags, parseMoney, priceStatus, normalizeMoney } = require('../utils/purchaseValidation');
 
 // The OCR prompt tells Gemini to mark unreadable guesses with a trailing "?".
@@ -114,9 +114,9 @@ async function createReceipt(req, res) {
     });
   }
 
-  let suppliers={};
+  let suppliers={},rules=new Map();
   if(docType==='purchase') {
-    try { suppliers=await supplierAliases(); } catch(err){ await fs.unlink(imageUrl).catch(()=>{});return res.status(503).json({success:false,error:'품목관리 기준표 연결을 확인해주세요.',code:'MASTER_UNAVAILABLE'}); }
+    try { suppliers=await supplierAliases(); rules=(await productRules()).byKey; } catch(err){ await fs.unlink(imageUrl).catch(()=>{});return res.status(503).json({success:false,error:'품목관리 기준표 연결을 확인해주세요.',code:'MASTER_UNAVAILABLE'}); }
   }
   const normalized = items.map((item) => {
     const normalized = { ...item, ...normalizeTypedFields(item) };
@@ -125,8 +125,12 @@ async function createReceipt(req, res) {
       normalized.uncertainFields = purchaseFlags(item, normalized);
       const standard=normalizePurchase(normalized,suppliers);
       for(const k of ['cut_name','meat_type','origin','supplier'])normalized[k]=standard[k];
+      const raw=String(item.raw_product_name||item.cut_name||'').trim();
+      const rule=rules.get(ruleKey(standard.supplier,standard.origin,raw));
+      if(rule){normalized.cut_name=rule.cut_name;normalized.meat_type=rule.meat_type;}
+      normalized.raw_product_name=raw||null;
       normalized.grade = optionalText(item.grade);
-      normalized.slaughterhouse = normalized.raw_product_name = normalized.brand = normalized.storage_state = null;
+      normalized.slaughterhouse = normalized.brand = normalized.storage_state = null;
       normalized.unit_price_kg = normalizeMoney(item.unit_price_kg, 'unit_price_kg', normalized.uncertainFields);
       normalized.line_amount = normalizeMoney(item.line_amount, 'line_amount', normalized.uncertainFields);
       normalized.price_status = priceStatus(normalized.weight, normalized.unit_price_kg, normalized.line_amount);
@@ -224,7 +228,7 @@ async function updateReceiptItems(req, res) {
       throw invalid('날짜·품목·이력번호·금액을 원본과 대조했다는 확인이 필요합니다.', 'REVIEW_REQUIRED');
     }
     const { rows: existing } = await client.query(
-      'SELECT id FROM receipt_items WHERE receipt_id = $1 AND is_deleted = FALSE', [id]
+      'SELECT id,raw_product_name FROM receipt_items WHERE receipt_id = $1 AND is_deleted = FALSE', [id]
     );
     const actual = new Set(existing.map(it => String(it.id)));
     const submitted = new Set(items.map(it => String(it.id)));
@@ -232,8 +236,23 @@ async function updateReceiptItems(req, res) {
       throw invalid('품목이 누락되었거나 중복되었습니다. 화면을 다시 열어주세요.');
     }
     const suppliers=purchase?await supplierAliases():{};
+    const originals=new Map(existing.map(row=>[String(row.id),row.raw_product_name]));
+    const remembered=new Map();
     for (const submittedItem of items) {
       const item=purchase?normalizePurchase(submittedItem,suppliers):submittedItem;
+      const raw=originals.get(String(item.id));
+      if(purchase&&raw){
+        item.cut_name=String(submittedItem.cut_name??'').trim();
+        item.meat_type=optionalText(submittedItem.meat_type);
+      }
+      if(purchase&&submittedItem.remember_classification===true){
+        const values=[item.supplier,item.origin,raw,item.cut_name,item.meat_type];
+        if(values.some(v=>!String(v??'').trim()||String(v).includes('?')))throw invalid('분류를 기억하려면 거래처·원산지·원본 품명·품명·축종을 확인해주세요.');
+        const key=ruleKey(item.supplier,item.origin,raw);
+        const previous=remembered.get(key);
+        if(previous&&(previous[3]!==values[3]||previous[4]!==values[4]))throw invalid('같은 상품의 저장 분류가 서로 다릅니다.');
+        remembered.set(key,values);
+      }
       const date = parseDate(item.trade_date);
       if (!date) throw invalid('거래년월일을 실제 날짜로 입력해주세요.', 'INVALID_TRADE_DATE');
       if (Object.entries(item).some(([key,v]) => (!purchase || ['trade_date','weight_kg','origin','cut_name','trace_number','supplier','unit_price_kg','line_amount'].includes(key)) && typeof v === 'string' && v.trim().endsWith('?'))) {
@@ -258,12 +277,15 @@ async function updateReceiptItems(req, res) {
           line_amount=$15, price_status=$16, is_uncertain=FALSE, uncertain_fields=NULL, updated_at=NOW()
          WHERE id=$17 AND receipt_id=$18 AND is_deleted=FALSE RETURNING *`,
         [date,optionalText(item.meat_type),w,item.origin,item.cut_name,optionalText(item.grade),purchase?null:optionalText(item.slaughterhouse),
-          item.trace_number,item.supplier,item.note,purchase?null:item.raw_product_name,purchase?null:item.brand,purchase?null:item.storage_state,
+          item.trace_number,item.supplier,item.note,purchase?raw:item.raw_product_name,purchase?null:item.brand,purchase?null:item.storage_state,
           u,a,status,item.id,id]
       );
       updated.push(row);
     }
-    if (purchase) await client.query('UPDATE receipts SET purchase_reviewed_at=NOW() WHERE id=$1',[id]);
+    if (purchase) {
+      await client.query('UPDATE receipts SET purchase_reviewed_at=NOW() WHERE id=$1',[id]);
+      await saveProductRules(remembered);
+    }
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK');

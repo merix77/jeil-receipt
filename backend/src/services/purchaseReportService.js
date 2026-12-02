@@ -8,8 +8,9 @@ const cellNumber=v=>v==null||v===''?'':Number(v);
 const trim=v=>String(v??'').trim();
 const normOrigin=v=>['국산','국내산','한국','대한민국'].includes(trim(v))?'국내산':trim(v);
 function reportRow(receipt,it) {
-  it=normalizePurchase(it);
-  const key=priceKey(it);
+  const reviewed=Boolean(receipt.purchase_reviewed_at&&it.raw_product_name);
+  if(!reviewed)it=normalizePurchase(it);
+  const key=reviewed?[it.cut_name,it.meat_type,normOrigin(it.origin)].map(value=>value||'미확인').join(' / '):priceKey(it);
   return [Number(it.id),Number(receipt.id),it.trade_date,it.trade_date.slice(0,7),it.supplier,it.raw_product_name,it.cut_name,it.meat_type,normOrigin(it.origin),it.grade,it.storage_state,it.brand,cellNumber(it.weight_kg),cellNumber(it.unit_price_kg),cellNumber(it.line_amount),(it.price_status==='missing'&&(it.unit_price_kg==null||it.unit_price_kg==='')&&Number(it.line_amount)>0?'총액확정':priceLabels[it.price_status]||'미입력'),receipt.drive_file_id?fileLink(receipt.drive_file_id):'',it.trace_number,it.slaughterhouse,key];
 }
 function toCell(v) {

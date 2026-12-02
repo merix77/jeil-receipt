@@ -98,6 +98,7 @@ export default function ReviewScreen({ receipt, items: initialItems, onDone }) {
       {items.map((item, i) => (
         <ReceiptItemRow
           key={item.id}
+          purchase={purchase}
           item={item}
           fields={fieldsFor(receipt.doc_type)}
           onChange={(updated) => updateItem(i, updated)}
