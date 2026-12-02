@@ -207,8 +207,8 @@ async function applyCutCorrections(runKey,corrections){
         'INSERT INTO purchase_cleanup_item_backup(run_key,item_id,original) VALUES($1,$2,$3)',
         [runKey,id,JSON.stringify(row)]);
       await client.query(
-        `UPDATE receipt_items SET cut_name=$1,meat_type=COALESCE($3,meat_type),
-          raw_product_name=CASE WHEN $3 IS NOT NULL AND cut_name<>$1
+        `UPDATE receipt_items SET cut_name=$1::text,meat_type=COALESCE($3::text,meat_type),
+          raw_product_name=CASE WHEN $3::text IS NOT NULL AND cut_name<>$1::text
             THEN COALESCE(NULLIF(raw_product_name,''),cut_name) ELSE raw_product_name END,
           updated_at=NOW() WHERE id=$2`,
         [name,id,meatType??null]);
