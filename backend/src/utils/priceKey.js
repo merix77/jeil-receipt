@@ -70,6 +70,8 @@ const fee=n=>['포값','포장비'].includes(compact(n));
 function productName(it){
   let n=clean(it.cut_name); if(!n||n.endsWith('?'))return n;
   const raw=compact(it.raw_product_name);
+  const excelChuck=/^엑셀(?:\(EXCEL\))?\/?냉동\/알목심(?:\/CH)?$/i;
+  if(excelChuck.test(raw)||excelChuck.test(compact(n)))return '알목심';
   if(raw.includes('와규')&&raw.includes('설도'))return '와규 설도';
   if(aliases[compact(n)])return aliases[compact(n)];
   n=n.replace(/\s*\((냉장|냉동)\)\s*$/,'').trim();

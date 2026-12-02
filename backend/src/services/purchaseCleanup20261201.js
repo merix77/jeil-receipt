@@ -175,6 +175,9 @@ async function correctApprovedCutNames(){
     {id:235,receipt:47,name:'수입냉장삼겹'},
     {id:236,receipt:47,name:'수입냉장삼겹'}
   ]);
+  await applyCutCorrections('purchase_excel_chuck_20261202', [
+    {id:442,receipt:87,name:'알목심',meatType:'수입우'}
+  ]);
 }
 
 async function applyCutCorrections(runKey,corrections){
@@ -187,7 +190,7 @@ async function applyCutCorrections(runKey,corrections){
       await client.query('COMMIT');
       return;
     }
-    for(const {id,receipt,name} of corrections){
+    for(const {id,receipt,name,meatType} of corrections){
       const {rows:[row]}=await client.query(
         `SELECT ri.* FROM receipt_items ri JOIN receipts r ON r.id=ri.receipt_id
           WHERE ri.id=$1 AND r.id=$2 AND r.doc_type='purchase' FOR UPDATE OF ri`,[id,receipt]);
@@ -196,11 +199,19 @@ async function applyCutCorrections(runKey,corrections){
       if(runKey==='purchase_canadian_belly_20261201'){
         assert(str(row.trade_date)==='2026-11-19'&&str(row.supplier)==='동원홈푸드'&&str(row.origin)==='캐나다','Canadian belly correction identity mismatch: '+id);
       }
-      if(row.cut_name===name)continue;
+      if(meatType){
+        assert(str(row.trade_date)==='2026-12-02'&&str(row.supplier)==='동원홈푸드'&&str(row.origin)==='미국'&&num(row.weight_kg)===30.75&&num(row.unit_price_kg)===14600&&num(row.line_amount)===448950,'Excel chuck correction identity mismatch: '+id);
+      }
+      if(row.cut_name===name&&(!meatType||row.meat_type===meatType))continue;
       await client.query(
         'INSERT INTO purchase_cleanup_item_backup(run_key,item_id,original) VALUES($1,$2,$3)',
         [runKey,id,JSON.stringify(row)]);
-      await client.query('UPDATE receipt_items SET cut_name=$1,updated_at=NOW() WHERE id=$2',[name,id]);
+      await client.query(
+        `UPDATE receipt_items SET cut_name=$1,meat_type=COALESCE($3,meat_type),
+          raw_product_name=CASE WHEN $3 IS NOT NULL AND cut_name<>$1
+            THEN COALESCE(NULLIF(raw_product_name,''),cut_name) ELSE raw_product_name END,
+          updated_at=NOW() WHERE id=$2`,
+        [name,id,meatType??null]);
     }
     await client.query('INSERT INTO purchase_cleanup_audit(run_key,item_count,excluded_count) VALUES($1,$2,0)',[runKey,corrections.length]);
     await client.query('COMMIT');
